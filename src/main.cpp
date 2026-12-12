@@ -1482,6 +1482,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
     browserArgs+=L" --autoplay-policy=no-user-gesture-required";
     // 让网页脚本引擎优先省内存：首页约省 70 MB，视频页约省 100 MB（两轮实测），首帧时间没有变化
     browserArgs+=L" --js-flags=--optimize-for-size";
+    // 本地提供的 B 站脚本（assets/web-copy，经 WebResourceRequested 返回）默认拿不到 V8 字节码缓存，每个页面都要重新编译。
+    // 打开 WebView2 的代码缓存后，第三次加载起直接用缓存：英国实测 3 个视频各 8 对，首帧中位数快 140–500 ms。
+    browserArgs+=L" --enable-features=msWebView2CodeCache";
     if(testing){wchar_t extra[4096]{};if(GetEnvironmentVariableW(L"BILI_TEST_BROWSER_ARGS",extra,4096))browserArgs+=L" "+std::wstring(extra);} // 对比启动参数用，只在测试版里有
     if(proxyEnabled)browserArgs+=L" --proxy-server=http://127.0.0.1:"+std::to_wstring(proxyPort)+L" --proxy-bypass-list=bili-space.local;127.0.0.1;localhost";
     SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",browserArgs.c_str());
