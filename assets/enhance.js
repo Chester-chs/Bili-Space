@@ -1647,6 +1647,7 @@ function applyPreferences() {root?.style.setProperty('--bs-settings-zoom',String
 }
 function update(patch) {if(patch&&'avatarFollowList' in patch)setTimeout(()=>refreshAccount(true),0);if(patch&&typeof patch.updateChannel==='string'&&patch.updateChannel!==PREFS.updateChannel)setTimeout(()=>native('updates',{action:'check'}),300);
 
+  if(originalView&&('fiMode' in patch||'srMode' in patch))endOriginal(false);
   const before=PREFS.srMode+PREFS.srScale+PREFS.srModel;
   const langBefore=uiLanguage();Object.assign(PREFS,patch);applyPreferences();native('config',{value:patch,revision:++revision,origin:VIEW_ID});
   if('language' in patch&&uiLanguage()!==langBefore){setLanguage(uiLanguage());if(!PREFS.languageChosen)update({languageChosen:true});}
@@ -4178,8 +4179,119 @@ function syncPlayerAppearance(quality){
     el.style.setProperty('--bs-player-menu-radius',menu?.borderRadius||'4px');el.style.setProperty('--bs-player-menu-font',menu?.fontSize||'12px');el.style.setProperty('--bs-player-menu-color',menu?.color||css.color);
   });
 }
+// Presentation-only controls. Leave Bilibili in charge of the selected stream and the player layout.
+let originalView=null,playbackInfo=null;
+function syncViewActions(){
+  for(const button of $$('.bs-sr-ctrl [data-bs-view]')){
+    const on=button.dataset.bsView==='original'?!!originalView:!!playbackInfo;
+    setData(button,'on',String(on));button.setAttribute('aria-pressed',String(on));
+  }
+}
+function fitOriginal(){
+  if(!originalView)return;
+  const v=originalView.video;
+  if(!v.isConnected||!v.videoWidth)return;
+  const dpr=devicePixelRatio||1,w=Math.round(v.getBoundingClientRect().width*dpr);
+  const pad=Math.max(0,(w-v.videoWidth)/2);
+  v.style.setProperty('--bs-native-padding',Math.floor(pad)/dpr+'px');
+  v.style.setProperty('--bs-native-right',Math.ceil(pad)/dpr+'px');
+}
+function endOriginal(resume=true){
+  if(!originalView)return;
+  const v=originalView.video;originalView=null;
+  v.removeEventListener('resize',fitOriginal);window.removeEventListener('resize',fitOriginal);
+  v.removeEventListener('emptied',endOriginal);
+  delete v.dataset.bsOriginal;v.style.removeProperty('--bs-native-padding');v.style.removeProperty('--bs-native-right');
+  syncViewActions();
+  if(resume&&v.isConnected&&(PREFS.srMode!=='off'||PREFS.fiMode!=='off'))startEnhancer();
+}
+async function toggleOriginal(){
+  if(originalView){
+    const exit=originalView.entered&&document.fullscreenElement;
+    endOriginal();if(exit)try{await document.exitFullscreen();}catch{}
+    return;
+  }
+  const v=playbackVideo(),box=v?.closest('.bpx-player-container,#bilibili-player');
+  if(!box||!v.videoWidth)return;
+  const entered=!document.fullscreenElement;
+  if(entered){
+    try{await box.requestFullscreen();}
+    catch{toast('无法进入全屏，请在播放器全屏后重试');return;}
+  }
+  if(!v.isConnected||!document.fullscreenElement?.contains(v))return;
+  originalView={video:v,entered};
+  gpu?.stop();gpu=interpolator=null;
+  v.dataset.bsOriginal='true';
+  v.addEventListener('resize',fitOriginal);window.addEventListener('resize',fitOriginal);
+  v.addEventListener('emptied',endOriginal);
+  fitOriginal();syncViewActions();
+}
+document.addEventListener('fullscreenchange',()=>{
+  if(originalView&&!document.fullscreenElement?.contains(originalView.video))endOriginal();
+});
+function closePlaybackInfo(){
+  if(!playbackInfo)return;
+  clearInterval(playbackInfo.timer);playbackInfo.panel.remove();playbackInfo=null;syncViewActions();
+}
+function videoStats(v){
+  const q=v.getVideoPlaybackQuality?.();
+  return {time:v.currentTime,frames:q?.totalVideoFrames,dropped:q?.droppedVideoFrames,bytes:v.webkitVideoDecodedByteCount,output:gpu?.video===v?gpu.frames:null};
+}
+function videoBitrate(v){
+  // A manifest can contain several codecs at the same resolution. Only use an unambiguous match.
+  const quality=window.player?.getQuality?.();
+  const qn=quality?.realQ||quality?.nowQ||quality?.newQ;
+  if(quality?.newQ&&quality.newQ!==qn)return 0;
+  const matching=window.__playinfo__?.data?.dash?.video?.filter?.(s=>s.id===qn&&s.width===v.videoWidth&&s.height===v.videoHeight);
+  return matching?.length===1?Number(matching[0].bandwidth):0;
+}
+function togglePlaybackInfo(){
+  if(playbackInfo){closePlaybackInfo();return;}
+  const video=playbackVideo(),area=video?.closest('.bpx-player-video-area,.bpx-player-container,#bilibili-player');
+  if(!area)return;
+  const panel=document.createElement('section');panel.className='bs-video-info';
+  panel.setAttribute('aria-label','播放信息');
+  panel.innerHTML='<header><strong>播放信息</strong><button type="button" aria-label="关闭">×</button></header>';
+  const rows=['解码尺寸','显示区域','源帧率','增强输出','视频码率','缓冲时长','累计丢帧'].map(text=>{
+    const row=document.createElement('div'),key=document.createElement('span'),value=document.createElement('span');
+    key.textContent=text;row.append(key,value);panel.append(row);return value;
+  });
+  const show=(i,text)=>{if(rows[i].textContent!==text)rows[i].textContent=text;};
+  const close=$('button',panel);close.onclick=closePlaybackInfo;
+  panel.addEventListener('click',e=>e.stopPropagation());
+  panel.addEventListener('dblclick',e=>e.stopPropagation());
+  let last=videoStats(video),clock=performance.now();
+  const refresh=()=>{
+    if(!panel.isConnected||!video.isConnected||playbackVideo()!==video){closePlaybackInfo();return;}
+    const v=video,w=v.videoWidth,h=v.videoHeight,r=v.getBoundingClientRect(),now=performance.now();
+    const scale=w&&h?Math.min(r.width/w,r.height/h)*(devicePixelRatio||1):0;
+    const factor=originalView?.video===v?Math.min(1,scale):scale;
+    show(0,w&&h?w+' × '+h:'—');
+    show(1,factor?Math.round(w*factor)+' × '+Math.round(h*factor):'—');
+    const current=videoStats(v),dt=current.time-last.time;
+    const usable=!v.seeking&&dt>.2&&dt<6;
+    const fps=usable?(current.frames-last.frames)/dt:0;
+    show(2,fps>0&&fps<500?Math.round(fps)+' fps':'—');
+    const out=current.output!==null&&last.output!==null&&now-clock>100?(current.output-last.output)*1000/(now-clock):0;
+    show(3,out>0?Math.round(out)+' fps':'—');
+    let rate=usable?(current.bytes-last.bytes)*8/dt:0;
+    if(rate>0)show(4,(rate/1e6).toFixed(2)+' Mb/s');
+    else{
+      try{rate=videoBitrate(v);}catch{rate=0;}
+      show(4,rate>0?'≈ '+(rate/1e6).toFixed(2)+' Mb/s':'—');
+    }
+    let ahead=0;
+    for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime&&v.buffered.end(i)>=v.currentTime){ahead=v.buffered.end(i)-v.currentTime;break;}
+    show(5,ahead.toFixed(1)+' s');show(6,current.dropped==null?'—':String(current.dropped));
+    last=current;clock=now;
+  };
+  area.append(panel);
+  playbackInfo={video,panel,timer:setInterval(refresh,1000)};
+  refresh();syncViewActions();
+}
 function mountPlayerTools(){
   $$('.bs-player-tool').forEach(el=>el.remove());
+  if(originalView&&!originalView.video.isConnected)endOriginal();
   mountFiButton();mountSrButton();syncFiText();
 }
 // 全屏时 B 站把自己的按钮字放大、控制栏变高，「超分」「补帧」要跟着「1080P」那个按钮一起变，不然会矮一截、往下掉。
@@ -4200,14 +4312,17 @@ function mountSrButton(){
     const item=(attr,value,text)=>'<div class="bs-fi-menu-item" '+attr+'="'+value+'"><span>'+text+'</span></div>';
     btn.innerHTML='<div class="bs-fi-ctrl-text">超分</div><div class="bs-fi-menu"><div class="bs-fi-menu-box"><div class="bs-fi-menu-item" data-sr="toggle"><span>超分</span><i class="bs-fi-switch"></i></div>'
       +'<div class="bs-fi-menu-sep"></div><div class="bs-fi-menu-title">模式</div>'+item('data-sr-mode','performance','性能')+item('data-sr-mode','quality','质量')
-      +'<div class="bs-fi-menu-sep"></div><div class="bs-fi-menu-title">模型</div>'+item('data-sr-model','auto','自动识别')+item('data-sr-model','anime','动画（Anime4K）')+item('data-sr-model','general','通用')+'</div></div>';
+      +'<div class="bs-fi-menu-sep"></div><div class="bs-fi-menu-title">模型</div>'+item('data-sr-model','auto','自动识别')+item('data-sr-model','anime','动画（Anime4K）')+item('data-sr-model','general','通用')
+      +'<div class="bs-fi-menu-sep"></div><button type="button" class="bs-fi-menu-item" data-bs-view="original">原尺寸观影</button><button type="button" class="bs-fi-menu-item" data-bs-view="stats">播放信息</button></div></div>';
     const toggle=()=>{const on=PREFS.srMode==='off';if(!on)lastSrMode=PREFS.srMode;update({srMode:on?lastSrMode:'off'});if(!on)toast('超分已关闭');setTimeout(syncSrButton,50);};
     btn.addEventListener('click',e=>{e.stopPropagation();const mode=e.target.closest('[data-sr-mode]')?.dataset.srMode,model=e.target.closest('[data-sr-model]')?.dataset.srModel;
+      const action=e.target.closest('[data-bs-view]')?.dataset.bsView;
+      if(action){if(action==='stats')togglePlaybackInfo();else toggleOriginal();return;}
       if(mode){lastSrMode=mode;update({srMode:mode});setTimeout(syncSrButton,50);return;}
       if(model){update({srModel:model});toast('超分模型：'+e.target.closest('[data-sr-model]').textContent.trim());setTimeout(syncSrButton,50);return;}
       if(e.target.closest('.bs-fi-menu')&&!e.target.closest('[data-sr=toggle]'))return;toggle();});
-    btn.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}});
-    fi.before(btn);}
+    btn.addEventListener('keydown',e=>{if(e.target===btn&&(e.key==='Enter'||e.key===' ')){e.preventDefault();toggle();}});
+    fi.before(btn);syncViewActions();}
   syncSrButton();
 }
 function syncSrButton(){const btn=document.querySelector('.bs-sr-ctrl');if(!btn)return;const on=PREFS.srMode!=='off';if(on)lastSrMode=PREFS.srMode;
@@ -4224,6 +4339,17 @@ function mountFiButton(){
     btn.innerHTML='<div class="bs-fi-ctrl-text">补帧</div><div class="bs-fi-menu"><div class="bs-fi-menu-box"><div class="bs-fi-menu-item" data-fi="toggle"><span>补帧</span><i class="bs-fi-switch"></i></div><div class="bs-fi-menu-sep"></div><div class="bs-fi-menu-title">最高帧率（不超过屏幕刷新率）</div>'+[60,120,144,240].map(n=>'<div class="bs-fi-menu-item" data-fi-fps="'+n+'"><span>'+n+' 帧</span></div>').join('')+'</div></div>';
     if(!document.getElementById('bs-fi-ctrl-style')){const st=document.createElement('style');st.id='bs-fi-ctrl-style';
       st.textContent='.bs-fi-ctrl{position:relative;display:flex;align-items:center;justify-content:center;width:auto!important;padding:0 6px;margin-right:0;cursor:pointer}.bs-fi-menu{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);padding-bottom:14px;display:none;z-index:100;cursor:default}.bs-fi-ctrl:hover .bs-fi-menu{display:block}.bs-fi-menu-box{min-width:132px;padding:6px 0;border-radius:6px;background:rgba(21,21,21,.9);box-shadow:0 2px 12px rgba(0,0,0,.25)}.bs-fi-menu-title{padding:4px 14px 6px;font-size:12px;color:rgba(255,255,255,.5);white-space:nowrap}.bs-fi-menu-item{display:flex;align-items:center;justify-content:space-between;gap:14px;height:32px;padding:0 14px;font-size:13px;color:rgba(255,255,255,.9);white-space:nowrap;cursor:pointer}.bs-fi-menu-item:hover{background:rgba(255,255,255,.1)}.bs-fi-menu-item[data-on=true]{color:var(--bpx-primary-color,#00aeec)}.bs-fi-menu-sep{height:1px;margin:4px 10px;background:rgba(255,255,255,.12)}.bs-fi-switch{width:28px;height:16px;border-radius:8px;background:rgba(255,255,255,.3);position:relative;transition:background .15s}.bs-fi-switch:after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .15s}.bs-fi-menu-item[data-on=true] .bs-fi-switch{background:var(--bpx-primary-color,#00aeec)}.bs-fi-menu-item[data-on=true] .bs-fi-switch:after{transform:translateX(12px)}.bs-fi-ctrl-text{font-size:14px;font-weight:600;line-height:22px;color:rgba(255,255,255,.8);white-space:nowrap;transition:color .15s}.bs-fi-ctrl:hover .bs-fi-ctrl-text{color:#fff}.bs-fi-ctrl[data-on=true] .bs-fi-ctrl-text{color:var(--bpx-primary-color,#00aeec)}';
+      st.textContent+=`
+.bs-sr-ctrl:focus-within .bs-fi-menu{display:block}
+.bs-sr-ctrl button[data-bs-view]{width:100%;border:0;border-radius:0;background:transparent;font-family:inherit}
+.bs-sr-ctrl button[data-bs-view]:is(:hover,:focus-visible){background:#ffffff1a}
+.bs-video-info{position:absolute;top:14px;left:14px;z-index:45;box-sizing:border-box;width:max-content;max-width:calc(100% - 28px);max-height:calc(100% - 28px);overflow:auto;padding:10px 14px;border:1px solid #ffffff24;border-radius:8px;background:#14171ded;color:#fff;font:13px/1.7 system-ui,sans-serif;font-variant-numeric:tabular-nums;pointer-events:auto}
+.bs-video-info>header,.bs-video-info>div{display:flex;align-items:center;justify-content:space-between;gap:22px;color:inherit}
+.bs-video-info>header{padding-bottom:5px;border-bottom:1px solid #ffffff26;margin-bottom:5px}
+.bs-video-info>div>span:first-child{color:#c9ccd3}
+.bs-video-info button{background:none;border:0;color:inherit;cursor:pointer;font-size:19px;line-height:1;padding:2px 4px}
+video[data-bs-original=true]{box-sizing:border-box!important;object-fit:contain!important;padding-left:var(--bs-native-padding,0px)!important;padding-right:var(--bs-native-right,0px)!important}
+`;
       document.head.append(st);}
     const toggle=()=>{const on=PREFS.fiMode==='off';update({fiMode:on?'rife':'off'});toast(on?'补帧已开启（最高 '+(PREFS.fiFps||60)+' 帧）':'补帧已关闭');setTimeout(syncFiButton,50);};
     btn.addEventListener('click',e=>{e.stopPropagation();const fps=e.target.closest('[data-fi-fps]')?.dataset.fiFps;if(fps){update({fiFps:Number(fps)});if(PREFS.fiMode==='off')update({fiMode:'rife'});toast('补帧上限 '+fps+' 帧');setTimeout(syncFiButton,50);return;}if(e.target.closest('.bs-fi-menu')&&!e.target.closest('[data-fi=toggle]'))return;toggle();});btn.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}});
@@ -4361,7 +4487,10 @@ class VideoEnhancer {
     this.onFrame=this.onFrame.bind(this);this.onDisplay=this.onDisplay.bind(this);
     // 点推荐视频时 B 站在同一个 <video> 里换片源：旧的补帧/超分画布停在黑帧上、原视频又被藏着，看起来就是播放不了，要刷新才好。换源就整个重建。
     this.onReset=()=>{if(this.stopped)return;setTimeout(()=>{if(!this.stopped&&gpu===this)startEnhancer();},0);};video.addEventListener('emptied',this.onReset);
-    this.start().catch(e=>this.fail(e.message));
+    // Let the player deliver a real frame before requesting a device or compiling shaders.
+    const begin=()=>{if(!this.stopped)this.start().catch(e=>this.fail(e.message));};
+    if(video.readyState>=2)begin();
+    else this.frameHandle=video.requestVideoFrameCallback(begin);
   }
   async start(){
     if(this.sr){this.anime=await Promise.race([videoIsAnime(),new Promise(r=>setTimeout(()=>r(false),1500))]);if(this.anime)await loadAiLibraries();}
@@ -4393,7 +4522,7 @@ class VideoEnhancer {
       factor=Math.min(Number(PREFS.srScale)||2,Math.max(1,shown),Math.sqrt(4.2e6/(w*h)));if(factor<1.05)factor=1;
       if(w*h>1920*1080)return {w,h,outW:w,outH:h,upscale:false,key:w+'x'+h+'@native'};
       if(this.anime)factor=2;}
-    return {w,h,outW:Math.round(w*factor),outH:Math.round(h*factor),upscale:this.sr,key:w+'x'+h+'@'+factor.toFixed(2)};
+    return {w,h,outW:Math.round(w*factor),outH:Math.round(h*factor),upscale:this.sr&&factor>1,key:w+'x'+h+'@'+factor.toFixed(2)};
   }
   build(plan){
     this.releaseSlots();const d=this.device,{w,h,outW,outH}=plan;this.plan_=plan;
@@ -4426,7 +4555,15 @@ class VideoEnhancer {
     if(this.stopped)return;this.frameHandle=this.video.requestVideoFrameCallback(this.onFrame);
     if(!this.video.isConnected){this.stop();scheduleScan();return;}
     try{
-      const plan=this.plan();if(!plan)return;const rebuilt=!this.plan_||plan.key!==this.plan_.key;if(rebuilt)this.build(plan);
+      const plan=this.plan();if(!plan)return;
+      if(!this.fi&&!plan.upscale){
+        if(this.shown){
+          this.shown=false;this.canvas.style.visibility='hidden';
+          this.video.style.opacity=originalVideoOpacity.get(this.video)||'';
+        }
+        return;
+      }
+      const rebuilt=!this.plan_||plan.key!==this.plan_.key;if(rebuilt)this.build(plan);
       const d=this.device,next=this.current<0?0:(this.current+1)%3,slot=this.slots[next],media=meta?.mediaTime??this.video.currentTime,shown=meta?.expectedDisplayTime??now;
       // Seeking, a stall or a backwards jump starts a fresh pair instead of generating frames across the gap.
       const previous=this.current<0?null:this.slots[this.current],gap=previous?media-previous.media:0;
@@ -4434,7 +4571,8 @@ class VideoEnhancer {
       d.queue.copyExternalImageToTexture({source:this.video},{texture:slot.src},[plan.w,plan.h]);
       const encoder=d.createCommandEncoder();
       if(plan.upscale){if(slot.anime)slot.anime.pass(encoder);else{const pass=encoder.beginRenderPass({colorAttachments:[{view:slot.up.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});pass.setPipeline(this.generalPipeline);pass.setBindGroup(0,slot.general);pass.draw(3);pass.end();}}
-      if(this.fi&&this.history>0){const groups=this.motionGroups[next];
+      const interpolate=this.fi&&this.history>0&&gap>0&&gap<.12&&gap*(Number(PREFS.fiFps)||60)>(this.video.playbackRate||1)*1.1;
+      if(interpolate){const groups=this.motionGroups[next];
         const c=encoder.beginComputePass();c.setPipeline(this.coarsePipeline);c.setBindGroup(0,groups.coarse);c.dispatchWorkgroups(Math.ceil(this.coarse.width/8),Math.ceil(this.coarse.height/8));
         c.setPipeline(this.finePipeline);c.setBindGroup(0,groups.fine);c.dispatchWorkgroups(Math.ceil(this.field.width/8),Math.ceil(this.field.height/8));c.end();}
       d.queue.submit([encoder.finish()]);
@@ -4443,12 +4581,13 @@ class VideoEnhancer {
       const offset=media-shown*(this.video.playbackRate||1)/1000;this.clockOffset=this.history===0||this.clockOffset==null?offset:this.clockOffset+(offset-this.clockOffset)*.08;
       slot.time=shown;slot.media=media;this.current=next;this.history=Math.min(3,this.history+1);this.sourceFrames++;
       // Without frame generation (or while paused) each source frame is shown as it arrives.
-      if(!this.fi||this.video.paused||rebuilt)this.present(1);
+      this.interpolating=interpolate;
+      if(!interpolate||this.video.paused||rebuilt)this.present(1);
     }catch(e){this.fail(e.message);}
   }
   onDisplay(now){
     if(this.stopped)return;this.raf=requestAnimationFrame(this.onDisplay);
-    if(this.current<0||this.video.paused||document.hidden)return;
+    if(!this.interpolating||this.current<0||this.video.paused||document.hidden)return;
     // Cap at the chosen rate: on a fast display some refreshes are skipped evenly.
     const cap=1000/(Number(PREFS.fiFps)||60);if(now-(this.lastPresent||0)<cap*.8)return;this.lastPresent=now;
     if(this.history<2){this.present(1,this.current);return;}
@@ -4457,7 +4596,10 @@ class VideoEnhancer {
     const target=now*(this.video.playbackRate||1)/1000+(this.clockOffset||0)-1.5*dur;
     let pair=newest;if(target<a.media&&this.history>=3)pair=(newest+2)%3;
     const nb=this.slots[pair],na=this.slots[(pair+2)%3];
-    this.present(Math.max(0,Math.min(1,(target-na.media)/Math.max(.001,nb.media-na.media))),pair);
+    const phase=Math.max(0,Math.min(1,(target-na.media)/Math.max(.001,nb.media-na.media)));
+    // At 60→120 a small clock offset used to interpolate *every* output, including the real frames.
+    const steps=Math.max(1,Math.round((nb.media-na.media)*1000/(cap*(this.video.playbackRate||1))));
+    this.present(Math.round(phase*steps)/steps,pair);
   }
   present(phase,pair=this.current){
     const d=this.device,plan=this.plan_;if(!plan||this.current<0)return;
@@ -4486,6 +4628,7 @@ function updateStatus(){
 // One enhancer serves both settings; `gpu` and `interpolator` stay as names for the rest of the page script.
 function startEnhancer(){
   gpu?.stop();gpu=interpolator=null;if(CHROME_VIEW)return;
+  if(originalView)return;
   if(PREFS.srMode==='off'&&PREFS.fiMode==='off'){status='未开启';updateStatus();return;}
   const video=enhanceTarget();if(!video){status='等待视频';updateStatus();return;}
   if(!navigator.gpu){status='需要 WebGPU 显卡支持，已保留原生播放';updateStatus();return;}
@@ -4871,7 +5014,7 @@ function boot(){
   window.addEventListener('pagehide',()=>{if(swipe)native('swipe-state',{on:false});});
   window.addEventListener('hashchange',syncRoute);
   // Danmaku and live-chat lines arrive many times a second and never need a page scan (ads, links, player tools).
-  const SCAN_QUIET='#bili-space-root,.bs-player-tool,.bs-cc-picker,.bs-gpu-canvas,.bili-danmaku-x-dm,.b-danmaku,#chat-items';
+  const SCAN_QUIET='#bili-space-root,.bs-player-tool,.bs-cc-picker,.bs-video-info,.bs-gpu-canvas,.bili-danmaku-x-dm,.b-danmaku,#chat-items';
   const observer=new MutationObserver(records=>{
     releaseDetachedLoops(records);
     if(accessibleCc&&(!accessibleCc.player.isConnected||(accessibleCc.panel&&!accessibleCc.panel.isConnected)))syncAccessibleCc();
