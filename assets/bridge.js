@@ -4,9 +4,10 @@ if(typeof INITIAL!=='undefined'&&INITIAL&&INITIAL.hdrVideo===false&&typeof windo
 // 推荐过滤：首页和精选共用。在接口返回时就把不要的去掉（不留空格子），服务器直出的头几张卡片由 enhance.js 按同一套规则收起。
 // 看过的视频、不想看的视频、UP 主粉丝数只记在本机 localStorage（同一个 www.bilibili.com，首页和视频标签共用）。
 const feedFilter=(()=>{
-  const WATCHED='bs-watched',HIDDEN='bs-feed-hidden',FANS='bs-up-fans',LIMIT={[WATCHED]:4000,[HIDDEN]:1000,[FANS]:2000},FANS_AGE=7*86400;
+  const WATCHED='bs-watched',HIDDEN='bs-feed-hidden',FANS='bs-up-fans',LIMIT={[WATCHED]:4000,[HIDDEN]:1000,[FANS]:2000},FANS_AGE=7*86400,FANS_RETRY=10*60000;
   let prefs=typeof INITIAL==='undefined'?{}:INITIAL,followOffset='',followDone=false;
-  const known=new Map(),asking=new Map(),now=()=>Math.floor(Date.now()/1000);
+  const known=new Map(),asking=new Map(),fansFailed=new Map(),now=()=>Math.floor(Date.now()/1000);
+  const fansPaused=mid=>Date.now()-(fansFailed.get(String(mid))??-Infinity)<FANS_RETRY;
   const load=key=>{try{const v=JSON.parse(localStorage.getItem(key));return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}};
   const put=(key,patch)=>{try{let all={...load(key),...patch};const ids=Object.keys(all);
     if(ids.length>LIMIT[key]){const at=v=>Array.isArray(v)?v[1]:v;all=Object.fromEntries(ids.sort((a,b)=>at(all[b])-at(all[a])).slice(0,LIMIT[key]*.9).map(id=>[id,all[id]]));}
@@ -27,17 +28,21 @@ const feedFilter=(()=>{
     if(num('feedMinDuration')&&it.duration&&it.duration<num('feedMinDuration'))return 'duration';
     if(it.followed)return '';
     if(num('feedMinPlay')&&it.play!=null&&it.play<num('feedMinPlay'))return 'play';
-    if(num('feedMinFans')&&it.mid){const fans=load(FANS)[it.mid];if(!fans)return 'pending';if(fans[0]<num('feedMinFans'))return 'fans';}
+    if(num('feedMinFans')&&it.mid){const fans=load(FANS)[it.mid];if(!fans)return fansPaused(it.mid)?'':'pending';if(fans[0]<num('feedMinFans'))return 'fans';}
     return '';
   }
-  // 粉丝数接口不用登录；同时最多问 6 个，问到的记一周
+  // 粉丝数接口不用登录；同时最多问 6 个，问到的记一周。
+  // 没问到（断网、412 风控）或存不下的 UP 主先放行，10 分钟内不再问。首页接口、直出卡片和精选共用这一份记录，不然每来一页、每加一批卡片都要再问一遍
   async function learnFans(mids){
-    if(!num('feedMinFans'))return;const have=load(FANS),old=now()-FANS_AGE,fresh={};
-    const todo=[...new Set(mids.map(String))].filter(m=>Number(m)>0&&!(have[m]?.[1]>old));
+    if(!num('feedMinFans'))return;const have=load(FANS),old=now()-FANS_AGE,fresh={},done=[];
+    const todo=[...new Set(mids.map(String))].filter(m=>Number(m)>0&&!(have[m]?.[1]>old)&&!fansPaused(m));
     const ask=async()=>{while(todo.length){const mid=todo.shift();
       const job=asking.get(mid)||realFeedFetch('https://api.bilibili.com/x/relation/stat?vmid='+mid).then(r=>r.json()).then(j=>Number.isFinite(j?.data?.follower)?j.data.follower:null).catch(()=>null).finally(()=>asking.delete(mid));
-      asking.set(mid,job);const n=await job;if(n!=null)fresh[mid]=[n,now()];}};
+      asking.set(mid,job);const n=await job;done.push(mid);if(n!=null)fresh[mid]=[n,now()];}};
     await Promise.all(Array.from({length:6},ask));if(Object.keys(fresh).length)put(FANS,fresh);
+    if(!done.length)return;const saved=load(FANS),at=Date.now();
+    for(const [mid,since] of fansFailed)if(at-since>=FANS_RETRY)fansFailed.delete(mid);
+    for(const mid of done)if(!(saved[mid]?.[1]>old))fansFailed.set(mid,at);
   }
   const realFeedFetch=(...a)=>nativeFeedFetch(...a),nativeFeedFetch=typeof window.fetch==='function'?window.fetch.bind(window):()=>Promise.reject();
   const active=({follow=true}={})=>!!(prefs.feedHideWatched||follow&&prefs.feedOnlyFollow||num('feedMinPlay')||num('feedMinDuration')||num('feedMinFans')||list('feedBlockUps').length||list('feedBlockWords').length||Object.keys(load(HIDDEN)).length);

@@ -615,23 +615,18 @@ function readFeedCard(card){
     followed:/已关注/.test(text('.bili-video-card__info--icon-text'))};
 }
 // 追加卡片时只把新卡片交进来：粉丝数还在查的时候，后面几批里待定的卡片也记下来，查完一起再看一遍。
-// 查过还是没有（断网、412 风控、超时）就先放行，这个 UP 主 10 分钟内不再查；以前查完立刻再查，一直请求下去
-let askingCardFans=false;const cardsAwaitingFans=new Set(),fansAskedAt=new Map(),FANS_RETRY=10*60000;
+// 查过还是没有的 UP 主由 feedFilter 记着（和首页接口、精选共用），10 分钟内 reason 直接放行，不再是待定；以前查完立刻再查，一直请求下去
+let askingCardFans=false;const cardsAwaitingFans=new Set();
 function filterHomeCards(cards){
   if(typeof feedFilter==='undefined')return;
-  const active=feedFilter.active(),badge=PREFS.watchedBadge!==false,watched=badge||active?feedFilter.watched():{},unknown=[],now=Date.now();
+  const active=feedFilter.active(),badge=PREFS.watchedBadge!==false,watched=badge||active?feedFilter.watched():{},unknown=[];
   for(const card of cards){
-    const item=active||badge?readFeedCard(card):null;let why=item&&active?feedFilter.reason(item,{at:watched}):'';
-    if(why==='pending'&&fansAskedAt.has(item.mid)&&now-fansAskedAt.get(item.mid)<FANS_RETRY)why='';
+    const item=active||badge?readFeedCard(card):null,why=item&&active?feedFilter.reason(item,{at:watched}):'';
     if(why==='pending'){unknown.push(item.mid);cardsAwaitingFans.add(card);}else cardsAwaitingFans.delete(card);
     if(why&&why!=='pending')setData(card,'bsFiltered',why);else if(card.dataset.bsFiltered)delete card.dataset.bsFiltered;
     if(badge&&item?.bvid&&watched[item.bvid])setData(card,'bsSeen','true');else if(card.dataset.bsSeen)delete card.dataset.bsSeen;
   }
-  if(unknown.length&&!askingCardFans){askingCardFans=true;feedFilter.learnFans(unknown).finally(()=>{
-    askingCardFans=false;const at=Date.now();
-    for(const [mid,asked] of fansAskedAt)if(at-asked>=FANS_RETRY)fansAskedAt.delete(mid);
-    for(const mid of unknown)fansAskedAt.set(mid,at);
-    const again=[...cardsAwaitingFans].filter(c=>c.isConnected);cardsAwaitingFans.clear();filterHomeCards(again);});}
+  if(unknown.length&&!askingCardFans){askingCardFans=true;feedFilter.learnFans(unknown).finally(()=>{askingCardFans=false;const again=[...cardsAwaitingFans].filter(c=>c.isConnected);cardsAwaitingFans.clear();filterHomeCards(again);});}
 }
 // 看过的标准：看了一分钟，或者看了一半。登录后顺便把历史记录里最近的也算上（手机上看过的）。
 function watchWatched(){

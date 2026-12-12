@@ -1,8 +1,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {app} = require('./ui-harness.cjs');
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 260));
+// Poll instead of fixed waits: the full suite runs files in parallel.
+const until = async (check, what) => {
+  for (const end = Date.now() + 10000; !check(); await new Promise(resolve => setTimeout(resolve, 20)))
+    if (Date.now() > end) assert.fail('timed out waiting for ' + what);
+};
+const feedPage = cards => `<body><div id="i_cecream"><main class="bili-feed4-layout"><div class="feed2">
+  <div class="feed-list">${cards}</div>
+</div></main></div></body>`;
 const card = (uid, attrs = '') => `<article class="feed-card">
   <div class="bili-video-card" ${attrs}>
     <a href="/video/BV1234567890/">视频</a>
@@ -94,11 +105,6 @@ test('a card appended while uploader fans are being looked up is checked once th
       <div class="feed-list">${card(101)}</div>
     </div></main></div></body>`});
   t.after(a.close);
-  // Poll instead of fixed waits: the full suite runs files in parallel.
-  const until = async (check, what) => {
-    for (const end = Date.now() + 10000; !check(); await new Promise(resolve => setTimeout(resolve, 20)))
-      if (Date.now() > end) assert.fail('timed out waiting for '+what);
-  };
   const list = a.w.document.querySelector('.feed-list'), first = list.firstElementChild;
   await until(() => lookups.has('101'), 'the first lookup');
   list.insertAdjacentHTML('beforeend', card(202));
@@ -165,4 +171,40 @@ test('a failed uploader fan lookup lets the card through and waits ten minutes b
   await settle();
   await settle();
   assert.equal(asked, 2);
+});
+
+test('the feed request and the page cards share one ten-minute pause for uploaders whose fans could not be looked up', async t => {
+  const asked = [];
+  const video = (n, mid) => ({goto:'av', bvid:'BV000000000' + n, title:'视频', duration:300, owner:{mid, name:'up'}, stat:{view:100000}, is_followed:0});
+  const fetchImpl = async url => {
+    url = String(url);
+    // The next recommendation page has the uploader that just failed again, and a new one. Top-up pages are empty.
+    if (/index\/top\/feed\/rcmd/.test(url))
+      return new Response(JSON.stringify({code:0, data:{item:/fetch_row=/.test(url) ? [video(1, 101), video(2, 202)] : []}}), {status:200});
+    const mid = url.match(/relation\/stat\?vmid=(\d+)/)?.[1];
+    if (!mid) return {ok:true, json:async () => ({code:-101, data:{isLogin:false}})};
+    asked.push(mid);
+    throw new TypeError('Failed to fetch'); // Offline or 412 risk control.
+  };
+  // jsdom has no navigation timing, which bridge.js reads before it hooks the home page's recommendation requests.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bs-feed-')), bridgeSource = path.join(dir, 'bridge.js');
+  fs.writeFileSync(bridgeSource, 'performance.getEntriesByType=()=>[];\n' + fs.readFileSync('assets/bridge.js', 'utf8'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const a = app({bridgeSource, fetchImpl, config:{hideAds:true, experimentalControlsV1:true, feedMinFans:1000}, html:feedPage(card(101))});
+  t.after(a.close);
+  const w = a.w, list = w.document.querySelector('.feed-list');
+  w.Response = Response;
+  await until(() => asked.length === 1, 'the lookup for the server-rendered card');
+  await settle();
+  // B站 asking for the next page goes through the feed filter's response hook.
+  const page = await w.fetch('https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?web_location=1430650&y_num=4&fresh_type=4&fresh_idx_1h=2&fetch_row=7&fresh_idx=2&brush=2&ps=12');
+  assert.deepEqual((await page.json()).data.item.map(item => item.owner.mid), [101, 202]);
+  assert.deepEqual(asked, ['101', '202']);
+  // A card from the uploader the feed request just failed on is let through without asking again.
+  list.insertAdjacentHTML('beforeend', card(202));
+  await settle();
+  await settle();
+  assert.deepEqual(asked, ['101', '202']);
+  assert.equal(list.lastElementChild.dataset.bsFeed, 'card');
+  assert.equal(list.lastElementChild.dataset.bsFiltered, undefined);
 });
