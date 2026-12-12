@@ -3868,6 +3868,8 @@ function organizeSettings(panel,tab=currentTab){
 }
 function renderSettings(){
   if(!shadow)return;
+  // In a docked video the header has its own settings view. Build a local dialog only if opened.
+  if(CONTENT_VIEW&&pageKind()==='video'&&$('#settings',shadow)?.hidden)return;
   const panel=$('#tab-content',shadow);if(!panel)return;
   // Resetting settings belongs to the settings pages, not to the feedback page.
   const reset=$('#reset',shadow);if(reset)reset.hidden=currentTab==='feedback';
@@ -4870,7 +4872,12 @@ function boot(){
   // One-time migration: profiles that never touched the category list still carry all 18.
   if(!Number(INITIAL.categoryPreset)&&Array.isArray(PREFS.categorySelection)&&PREFS.categorySelection.length===CATEGORIES.length)update({categorySelection:DEFAULT_CATEGORIES.slice(),categoryPreset:1});
   if(!PREFS.experimentalControlsV1)update({srMode:'off',fiMode:'off',experimentalControlsV1:true});
-  applyPreferences();markAds();linkifyDescriptions();cacheSpaceBackgrounds();mountHomeBanner();compactHomeFeed();mountPlayerTools();startGpu();startInterpolation();if(PREFS.srMode!=='off'){let warned=null;try{warned=localStorage.getItem('bs-test-warned');}catch{}const run=typeof PLUGIN_TOKEN!=='undefined'?PLUGIN_TOKEN:'';if(!run||warned!==run){try{localStorage.setItem('bs-test-warned',run);}catch{}toast('测试功能已开启：超分可能卡顿或闪烁。');}}refreshAccount();
+  applyPreferences();markAds();linkifyDescriptions();cacheSpaceBackgrounds();mountHomeBanner();compactHomeFeed();mountPlayerTools();startGpu();startInterpolation();if(PREFS.srMode!=='off'){let warned=null;try{warned=localStorage.getItem('bs-test-warned');}catch{}const run=typeof PLUGIN_TOKEN!=='undefined'?PLUGIN_TOKEN:'';if(!run||warned!==run){try{localStorage.setItem('bs-test-warned',run);}catch{}toast('测试功能已开启：超分可能卡顿或闪烁。');}}
+  if(CONTENT_VIEW&&pageKind()==='video'){
+    const finish=()=>{clearTimeout(fallback);document.removeEventListener('playing',finish,true);refreshAccount();};
+    const fallback=setTimeout(finish,4500);
+    document.addEventListener('playing',finish,true);
+  }else refreshAccount();
   if(pageKind()==='search'&&document.readyState!=='complete')setLoading(true);watchSearchReady();
   window.addEventListener('load',()=>setLoading(false),{once:true});
   window.addEventListener('focus',()=>{refreshAccount();refreshMessageUnread(true);});
@@ -4963,7 +4970,7 @@ function boot(){
    document.addEventListener('keyup',e=>{if(e.code!=='ShiftRight'||!lone||!PREFS.clickGui)return;lone=false;const t=e.composedPath()[0];if(t?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
      if(CHROME_VIEW)openClickGui();else native('open-settings',{tab:''});},true);}
   native('updates',{action:'status'});startI18n();scheduleLanguagePicker();scheduleOnboarding();scheduleWhatsNew();startNews();if(CONTENT_VIEW){native('page-zoom');installZoomWheel();}
-  loadOfficialSearchHistory();
+  if(!CONTENT_VIEW||pageKind()!=='video')loadOfficialSearchHistory();
   // A video page carries its own loading cover from here on, so its tab can be shown now (about 0.8 s sooner than
   // waiting for the load event); the cover stays until the video itself is ready.
   if(document.readyState==='complete'||(CONTENT_VIEW&&pageKind()==='video'&&$('#bs-video-loading')))window.__bsPaintReady?.();
