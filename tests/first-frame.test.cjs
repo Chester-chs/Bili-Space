@@ -91,6 +91,16 @@ test('a video that starts before DOMContentLoaded reveals its tab at once',()=>{
   assert.match(snippet,/document\.addEventListener\('playing',e=>\{if\(e\.target instanceof HTMLMediaElement&&!window\.__bsEarlyPlay\)\{window\.__bsEarlyPlay=true;window\.__bsPaintReady\(\);\}\},true\)/);
   assert.match(snippet,/RUNTIME\.chromeHost&&location\.pathname!=='\/__bili_space_chrome__'/);
 });
+test('video and spare views skip the document cache interception that only the home view uses',()=>{
+  const main=fs.readFileSync('src/main.cpp','utf8'),tabs=fs.readFileSync('src/tabs55.hpp','utf8');
+  assert.match(main,/void wireView\(ICoreWebView2Controller\* c,ICoreWebView2\* view,ICoreWebView2Environment\* env,bool pageCache\)/);
+  assert.match(main,/if\(pageCache\)for\(const auto\* pattern:\{L"https:\/\/www\.bilibili\.com\/\*"/);
+  assert.match(main,/if\(pageCache\)\{auto cacheResponse=/);
+  assert.match(main,/wireView\(controller,webview,env,true\)/);
+  assert.equal((tabs.match(/wireView\(c,t->view,env,false\)/g)||[]).length,2);
+  // Bundled static files are still served to every view.
+  assert.match(main,/AddWebResourceRequestedFilter\(L"https:\/\/s1\.hdslb\.com\/\*",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL\)/);
+});
 test('description links and the video bar wait for the page app, and the bar keeps its room meanwhile',()=>{
   const js=fs.readFileSync('assets/enhance.js','utf8');
   const linkify=js.slice(js.indexOf('function linkifyDescriptions(){'),js.indexOf('function linkifyDescriptions(){')+400);

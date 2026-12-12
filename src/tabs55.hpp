@@ -5,7 +5,7 @@
 struct Tab{ICoreWebView2Controller* controller{};ICoreWebView2* view{};Tab* opener{};bool video=false,closed=false,pendingShow=false,spare=false,warm=false,webFullscreen=false,nativePip=false;std::wstring url,key,injectionId,prewarmKey;std::string title,cover;unsigned long long used=0,order=0;};
 std::vector<Tab*> tabs;Tab* homeTab{};Tab* activeTab{};unsigned long long tabClock=0;bool viewScopeActive=true;
 constexpr size_t maxVideoTabs=9;
-void fit();void applyZoom();std::string script();void wireView(ICoreWebView2Controller*,ICoreWebView2*,ICoreWebView2Environment*);
+void fit();void applyZoom();std::string script();void wireView(ICoreWebView2Controller*,ICoreWebView2*,ICoreWebView2Environment*,bool pageCache);
 void dockSync();void dockLayout();
 Tab* tabForView(ICoreWebView2* view){for(auto t:tabs)if(t->view==view)return t;return nullptr;}
 Tab* tabForController(ICoreWebView2Controller* c){for(auto t:tabs)if(t->controller==c)return t;return nullptr;}
@@ -174,7 +174,7 @@ void warmSpareTab(){
         if(generation!=spareGeneration){if(c){comp::forget(c);c->Close();}return S_OK;}
         if(FAILED(hr)||!c){log("spare view creation failed: "+std::to_string(hr));spareTab=nullptr;tabs.erase(std::remove(tabs.begin(),tabs.end(),t),tabs.end());delete t;return S_OK;}
         t->controller=c;c->AddRef();c->get_CoreWebView2(&t->view);c->put_IsVisible(FALSE);
-        wireView(c,t->view,env);
+        wireView(c,t->view,env,false);
         auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([t,generation](HRESULT hr,LPCWSTR id){if(generation!=spareGeneration)return S_OK;if(SUCCEEDED(hr)&&id){t->injectionId=id;t->warm=true;if(testing)log("spare tab warm");}return S_OK;});
         t->view->AddScriptToExecuteOnDocumentCreated(wide(script()).c_str(),injected);injected->Release();
         RECT rc{};GetClientRect(windowHandle,&rc);c->put_Bounds(rc);return S_OK;
@@ -306,7 +306,7 @@ void openVideoTab(const std::wstring& uri,const std::wstring& key,Tab* opener=nu
         if(FAILED(hr)||!c){log("video view creation failed: "+std::to_string(hr));t->closed=false;closeTab(t);return S_OK;}
         t->controller=c;c->AddRef();c->get_CoreWebView2(&t->view);c->put_IsVisible(FALSE);
         ICoreWebView2Controller2* c2{};if(SUCCEEDED(c->QueryInterface(__uuidof(ICoreWebView2Controller2),reinterpret_cast<void**>(&c2)))){COREWEBVIEW2_COLOR color{255,BYTE(surfaceDark?22:250),BYTE(surfaceDark?22:250),BYTE(surfaceDark?24:250)};c2->put_DefaultBackgroundColor(color);c2->Release();}
-        wireView(c,t->view,env);
+        wireView(c,t->view,env,false);
         stageVideoLoad(t);
         auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([t](HRESULT hr,LPCWSTR id){if(std::find(tabs.begin(),tabs.end(),t)==tabs.end()||!t->view)return S_OK;if(SUCCEEDED(hr)&&id)t->injectionId=id;t->view->Navigate(t->url.c_str());return S_OK;});
         t->view->AddScriptToExecuteOnDocumentCreated(wide(script()).c_str(),injected);injected->Release();
