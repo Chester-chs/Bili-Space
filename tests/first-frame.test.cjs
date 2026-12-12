@@ -139,6 +139,9 @@ test('spare and new video views load at the zoom of the visible page',()=>{
   // spare creation, prepared spare, a new view, and the spare before a hover prewarm
   assert.equal((tabs.match(/put_Bounds\(rc\);matchZoom\(/g)||[]).length,4);
   assert.match(main,/if\(!zoomDeferred&&spareTab&&spareTab->controller&&spareTab->controller!=controller\)matchZoom\(spareTab->controller\);/);
+  // the animated zoom step and the page's own zoom change update the spare as well
+  assert.match(main,/zoomAnimating=false;if\(spareTab&&spareTab->controller&&spareTab->controller!=zoomCtl\)matchZoom\(spareTab->controller\);/);
+  assert.match(main,/zoomApplied=now;if\(!full\)chromeZoom\(now\);if\(spareTab&&spareTab->controller&&spareTab->controller!=controller\)matchZoom\(spareTab->controller\);/);
 });
 test('a background video hidden before boot resumes when shown, its opener drops the cover, and prewarm uses the current size and zoom',()=>{
   const tabs=fs.readFileSync('src/tabs55.hpp','utf8'),js=fs.readFileSync('assets/enhance.js','utf8');
