@@ -312,7 +312,11 @@ const chrome = (() => {
       // downloads its media requests.
       takeover: source.takeover === "full" && source.takeoverChosen === true ? "full" : "compat",
       takeoverChosen: source.takeoverChosen === true,
-      mode: ["overseas", "custom"].includes(source.mode) ? source.mode : "mainland",
+      // "auto" ranks every node, the ones Bilibili handed out included, by what this computer has
+      // measured. The old default (mainland, never picked by the viewer) counts as automatic.
+      mode: ["overseas", "custom", "auto"].includes(source.mode) ? source.mode
+        : source.mode === "mainland" && source.modeChosen === true ? "mainland" : "auto",
+      modeChosen: source.modeChosen === true,
       customHosts: (Array.isArray(source.customHosts) ? source.customHosts : [])
         .map(normalizeCdnHost)
         .filter((host, index, all) => host && all.indexOf(host) === index)
@@ -431,6 +435,86 @@ const chrome = (() => {
     return mode === "custom" && Array.isArray(customHosts) ? customHosts.map(core.normalizeCdnHost).filter(Boolean) : [];
   }
 
+  // What this computer has measured of each node across videos and sessions: host names and
+  // numbers only, never an address or a signature. Every record fades with age, so a route that
+  // changed gets measured again instead of being trusted or avoided for good.
+  const PROFILE_KEY = "BTR.cdnProfile.v1";
+  const PROFILE_HALF_LIFE_MS = 6 * 60 * 60 * 1000;
+  const PROFILE_MAX_HOSTS = 48;
+  function createHostProfile(storage = null, now = () => Date.now()) {
+    let hosts = {};
+    try {
+      const saved = JSON.parse(storage?.getItem(PROFILE_KEY) || "{}");
+      for (const [host, item] of Object.entries(saved || {})) {
+        if (!core.normalizeCdnHost(host) || !item || typeof item !== "object") continue;
+        const ttfb = Number(item.t), bps = Number(item.b), at = Number(item.at), failures = Number(item.f) || 0;
+        if (!(at > 0)) continue;
+        hosts[host] = { t: ttfb > 0 && ttfb < 60000 ? ttfb : 0, b: bps > 0 && bps < 1e10 ? bps : 0, n: Math.min(20, Number(item.n) || 0), f: Math.max(0, Math.min(10, failures)), at };
+      }
+    } catch (_error) { hosts = {}; }
+    let saveTimer = null;
+    function persist() {
+      saveTimer = null;
+      try {
+        const entries = Object.entries(hosts).sort((left, right) => right[1].at - left[1].at).slice(0, PROFILE_MAX_HOSTS);
+        hosts = Object.fromEntries(entries);
+        storage?.setItem(PROFILE_KEY, JSON.stringify(hosts));
+      } catch (_error) {}
+    }
+    function schedule() { if (!saveTimer) saveTimer = setTimeout(persist, 2000); }
+    // weight: how much an old record still counts (1 fresh, 0.5 after a half-life).
+    function weight(item) { return item ? 0.5 ** (Math.max(0, now() - item.at) / PROFILE_HALF_LIFE_MS) : 0; }
+    return Object.freeze({
+      // ttfbMs: time to the response headers; bps: body bytes per second after them.
+      record(host, { ttfbMs = 0, bps = 0, failed = false } = {}) {
+        if (!core.normalizeCdnHost(host)) return;
+        const old = hosts[host], w = weight(old), mix = (previous, value, rate) => previous > 0 ? previous * (1 - rate) + value * rate : value;
+        const item = old ? { ...old } : { t: 0, b: 0, n: 0, f: 0, at: now() };
+        // A faded record moves faster toward what the node does now.
+        const rate = Math.min(0.8, 0.35 + (1 - w) * 0.45);
+        if (failed) item.f = Math.min(10, (item.f || 0) * w + 1);
+        else {
+          if (ttfbMs > 0) item.t = mix(item.t, ttfbMs, rate);
+          if (bps > 0) { item.b = mix(item.b, bps, rate); item.n = Math.min(20, (item.n || 0) + 1); }
+          item.f = Math.max(0, (item.f || 0) * w - 0.5);
+        }
+        item.at = now();
+        hosts[host] = item;
+        schedule();
+      },
+      // Expected milliseconds to fetch this many bytes from the host, or Infinity when unknown.
+      expectedMs(host, bytes = 512 * 1024) {
+        const item = hosts[host], w = weight(item);
+        if (!item || !(item.b > 0) || w < 0.05) return Infinity;
+        // Recent failures make a node look slower, never unusable: its next transfer decides.
+        return ((item.t || 300) + bytes * 1000 / item.b) * (1 + Math.min(4, (item.f || 0) * w));
+      },
+      bps(host) {
+        const item = hosts[host], w = weight(item);
+        return item && item.b > 0 && w >= 0.05 ? item.b / (1 + Math.min(4, (item.f || 0) * w)) : 0;
+      },
+      known(host) { const item = hosts[host]; return !!item && item.b > 0 && weight(item) >= 0.05; },
+      ttfb(host) { const item = hosts[host]; return item && item.t > 0 && weight(item) >= 0.05 ? item.t : 0; },
+      // The hosts expected to deliver a typical piece soonest, for opening connections early.
+      top(count = 3) {
+        return Object.keys(hosts).filter((host) => this.known(host))
+          .sort((left, right) => this.expectedMs(left) - this.expectedMs(right)).slice(0, count);
+      },
+      flush: persist,
+      snapshot: () => JSON.parse(JSON.stringify(hosts))
+    });
+  }
+  let sharedProfile = null;
+  function hostProfile() {
+    if (!sharedProfile) {
+      let storage = null;
+      try { storage = root.localStorage; } catch (_error) {}
+      sharedProfile = createHostProfile(storage);
+      try { root.addEventListener?.("pagehide", () => sharedProfile.flush()); } catch (_error) {}
+    }
+    return sharedProfile;
+  }
+
   function representationUrls(representation, mode, customHosts = []) {
     const primary = representation?.baseUrl || representation?.base_url;
     const backup = representation?.backupUrl || representation?.backup_url || representation?.backup_url_list || [];
@@ -439,7 +523,7 @@ const chrome = (() => {
       .filter(Boolean)
       .filter((value, index, all) => all.indexOf(value) === index);
     const custom = customServers(mode, customHosts);
-    const hosts = custom.length ? custom : mode === "overseas" ? OVERSEAS_HOSTS : MAINLAND_HOSTS;
+    const hosts = custom.length ? custom : mode === "auto" ? GLOBAL_HOSTS : mode === "overseas" ? OVERSEAS_HOSTS : MAINLAND_HOSTS;
     // A relay address moved to an ordinary node is refused there, so only ordinary addresses
     // are moved to the other nodes.
     const ordinary = originals.filter((url) => !isRelayUrl(url));
@@ -457,6 +541,7 @@ const chrome = (() => {
       .filter(Boolean);
     const allowedOriginals = custom.length
       ? originals.filter((url) => custom.includes(hostOf(url)))
+      : mode === "auto" ? originals.filter((url) => !isRelayUrl(url))
       : mode === "overseas"
         ? originals.filter((url) => !MAINLAND_HOSTS.includes(hostOf(url)))
         : originals.filter((url) => MAINLAND_HOSTS.includes(hostOf(url)));
@@ -583,7 +668,22 @@ const chrome = (() => {
       const item = measurement(url);
       return Boolean(item?.lastMeasuredAt) && now - item.lastMeasuredAt < MEASUREMENT_TTL_MS;
     };
+    const automatic = () => getMode?.() === "auto";
+    const hostKey = (url) => { try { return new URL(url).hostname.toLowerCase(); } catch (_error) { return ""; } };
+    // In the automatic mode a node starts from what this computer measured of it before, and a
+    // fresh measurement of this file replaces that record.
+    const effectiveBps = (url) => measuredNow(url) ? measurement(url)?.bps || 0 : automatic() ? hostProfile().bps(hostKey(url)) : 0;
+    const expectedMs = (url, bytes = 512 * 1024) => {
+      const bps = effectiveBps(url);
+      if (!(bps > 0)) return Infinity;
+      return (hostProfile().ttfb(hostKey(url)) || 250) + bytes * 1000 / bps;
+    };
     const bySpeed = (a, b) => {
+      // Sorting is stable: nodes with nothing measured keep Bilibili's own order, its addresses first.
+      if (automatic()) {
+        const ae = expectedMs(a), be = expectedMs(b);
+        return ae === be ? 0 : ae < be ? -1 : 1;
+      }
       const am = measurement(a) || {};
       const bm = measurement(b) || {};
       return Number(Boolean(bm.lastSuccessAt)) - Number(Boolean(am.lastSuccessAt)) || (bm.bps || 0) - (am.bps || 0);
@@ -635,7 +735,8 @@ const chrome = (() => {
         .sort(bySpeed);
       if (!pool.length) return urls();
       const firstRange = mediaRangeCount === 0;
-      const width = Math.min(firstRange ? pool.length : 6, pool.length);
+      // The automatic mode starts with the few nodes expected to be fastest, never the whole pool.
+      const width = Math.min(firstRange ? (automatic() ? 3 : pool.length) : 6, pool.length);
       let selected;
       const warmupRanges = getMode?.() === "mainland" ? 1 : 4;
       if (mediaRangeCount < warmupRanges) {
@@ -649,8 +750,9 @@ const chrome = (() => {
         // While fewer nodes are measured than a segment uses, the free places go to the others
         // as well: the downloader gives an unmeasured node only a trial piece or two, so
         // finding the good nodes quickly costs little.
-        const measured = pool.filter((url) => measuredNow(url, now));
-        const rest = pool.filter((url) => !measuredNow(url, now));
+        const known = (url) => measuredNow(url, now) || (automatic() && effectiveBps(url) > 0);
+        const measured = pool.filter(known);
+        const rest = pool.filter((url) => !known(url));
         const places = Math.min(rest.length, Math.max(1, width - measured.length));
         const explore = Array.from({ length: places }, (_item, index) => rest[(rangeCursor + index) % rest.length]);
         rangeCursor = (rangeCursor + places) % Math.max(1, pool.length);
@@ -676,6 +778,7 @@ const chrome = (() => {
       const candidates = unbanned([...originals, ...allUrls()]
         .filter((url, index, all) => all.indexOf(url) === index))
         .filter((url) => (health.get(url)?.blockedUntil || 0) <= now);
+      if (automatic()) candidates.sort(bySpeed);
       return candidates.slice(0, 8);
     }
 
@@ -744,12 +847,14 @@ const chrome = (() => {
     const allows = (url) => !bans || bans.allows(url);
     // The measured download speed of an address, for weighting piece assignments. 0 when
     // there is none or it has gone stale.
-    const speed = (url) => (measuredNow(url) ? measurement(url)?.bps || 0 : 0);
-    return Object.freeze({ allows, failure, ordered, rangeCandidates, rescueCandidates, sample, speed, startupCandidates, status, success, urls });
+    const speed = (url) => effectiveBps(url);
+    return Object.freeze({ allows, automatic, expectedMs, failure, ordered, rangeCandidates, rescueCandidates, sample, speed, startupCandidates, status, success, urls });
   }
 
   root.__BILI_CDN_RESOLVER_FACTORY__ = Object.freeze({
     GLOBAL_HOSTS,
+    createHostProfile,
+    hostProfile,
     MAINLAND_HOSTS,
     OVERSEAS_HOSTS,
     createBanList,
@@ -1461,6 +1566,10 @@ const chrome = (() => {
       const firstByteTimer = setTimeout(() => controller.abort(new DOMException("CDN 首字节超时", "TimeoutError")), settings.firstByteTimeoutMs);
       const totalTimer = setTimeout(() => controller.abort(new DOMException("CDN 子块总耗时超限", "TimeoutError")), settings.attemptTimeoutMs);
       const startedAt = performance.now();
+      let headersAt = 0;
+      const host = (() => { try { return new URL(url).hostname.toLowerCase(); } catch (_error) { return ""; } })();
+      const profile = root.__BILI_CDN_RESOLVER_FACTORY__?.hostProfile?.();
+      const bodyBps = () => headersAt && received.bytes >= SPEED_SAMPLE_MIN_BYTES ? received.bytes * 1000 / Math.max(1, performance.now() - headersAt) : 0;
       const report = event => {
         const elapsedMs = Math.max(1, performance.now() - startedAt);
         const bps = received.bytes * 1000 / elapsedMs;
@@ -1485,6 +1594,7 @@ const chrome = (() => {
           signal: controller.signal
         });
         clearTimeout(firstByteTimer);
+        headersAt = performance.now();
         const contentRange = core.parseContentRange(response.headers.get("content-range"));
         if (response.status !== 206 || !contentRange || contentRange.start !== piece.start || contentRange.end !== piece.end) {
           // The status tells a refused signed address (4xx) apart from a node that is down.
@@ -1496,6 +1606,7 @@ const chrome = (() => {
         recordMeter(bytes.byteLength, elapsedMs);
         // The node answered either way; only a large enough transfer says how fast it is.
         resolver.success(url, bytes.byteLength >= SPEED_SAMPLE_MIN_BYTES ? bytes.byteLength * 1000 / elapsedMs : 0);
+        profile?.record(host, { ttfbMs: headersAt - startedAt, bps: bodyBps() });
         report({ phase: "done", id: transferId });
         return { bytes, total: contentRange.total, url };
       } catch (error) {
@@ -1507,6 +1618,9 @@ const chrome = (() => {
         if (canceled && received.bytes >= SPEED_SAMPLE_MIN_BYTES && typeof resolver.sample === "function") {
           resolver.sample(url, received.bytes * 1000 / Math.max(1, performance.now() - startedAt));
         }
+        // A copy cut off because another one won still measured its node; a refused or stalled one failed.
+        if (canceled) { if (bodyBps()) profile?.record(host, { ttfbMs: headersAt ? headersAt - startedAt : 0, bps: bodyBps() }); }
+        else profile?.record(host, { failed: true });
         // Received bytes tell a dead node (0 KiB) apart from a transfer that stalled midway.
         resolver.failure(url, error, received.bytes);
         if (settings.autoConcurrency) {
@@ -1613,7 +1727,8 @@ const chrome = (() => {
         }
         const candidates = pieceCandidates(piece, resolver, preferredUrls, round);
         const limit = Math.min(8, candidates.length);
-        const batchWidth = probe ? limit : 2;
+        // The automatic mode knows its fastest nodes, so a probe races three of them, not eight.
+        const batchWidth = probe ? (resolver.automatic?.() ? Math.min(3, limit) : limit) : 2;
         const tried = new Set();
         while (tried.size < limit) {
           if (signal?.aborted) throw abortError(signal.reason);
@@ -1664,8 +1779,11 @@ const chrome = (() => {
                 operation();
               };
               const measured = hedgeDelayMs(settings);
+              // With a record of the first copy's node, its copy waits until that node is clearly
+              // late instead of a fixed quarter second: a hedge on every piece doubles the traffic.
+              const expected = resolver.automatic?.() && !hasDeadline ? resolver.expectedMs?.(pair[0], piece.length) : Infinity;
               const delay = probe ? 0 : startup
-                ? Math.min(hasDeadline ? 200 : 250, measured)
+                ? Number.isFinite(expected) ? Math.max(250, Math.min(2500, expected * 1.6)) : Math.min(hasDeadline ? 200 : 250, measured)
                 : measured;
               const copyBps = () => (typeof resolver.speed === "function" ? resolver.speed(url) || 0 : 0);
               // A playback-deadline request decides once its first copy has a connection (see
@@ -1902,6 +2020,10 @@ const chrome = (() => {
       semaphore.setLimit(effectiveConcurrency);
       const candidateUrls = (typeof resolver.rangeCandidates === "function" ? resolver.rangeCandidates() : resolver.urls())
         .filter((url, index, all) => all.indexOf(url) === index);
+      // The automatic mode skips the probe when it already knows nodes: the pieces start at once on
+      // them, and the probe's extra round trip (half a second to a distant node) is saved.
+      const knownUrls = resolver.automatic?.() ? candidateUrls.filter((url) => resolver.speed(url) > 0) : [];
+      if (knownUrls.length) return downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls);
       const headLength = Math.min(range.length, Math.max(64 * 1024, settings.minChunkBytes));
       const head = {
         index: 0,
@@ -1995,6 +2117,54 @@ const chrome = (() => {
         streamed: true,
         total: totals[0] || null,
         hosts: [...new Set([headResult, ...results].map((item) => new URL(item.url).hostname))]
+      };
+    }
+
+    async function downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls) {
+      const effectiveConcurrency = settings.concurrency;
+      semaphore.setLimit(effectiveConcurrency);
+      const rescueReserve = Math.max(1, Math.min(16, Math.ceil(effectiveConcurrency / 8)));
+      const mediaBudget = Math.max(1, effectiveConcurrency - rescueReserve);
+      const audioBudget = Math.max(1, Math.min(mediaBudget, Math.ceil(effectiveConcurrency / 8)));
+      const pieceBudget = options.kind === "audio" ? audioBudget : Math.max(1, mediaBudget - audioBudget);
+      // A small first segment is not split finer than about a quarter megabyte per piece.
+      const pieces = core.splitRange(range.start, range.end, pieceBudget,
+        Math.max(256 * 1024, adaptiveMinChunk(settings, range.length, pieceBudget, knownUrls.length)));
+      const primaries = assignPrimaries(knownUrls, resolver, pieces.length);
+      const ordered = new Array(pieces.length);
+      let nextOrderedIndex = 0;
+      let flushOperation = Promise.resolve();
+      const flushOrdered = () => {
+        flushOperation = flushOperation.then(async () => {
+          while (ordered[nextOrderedIndex]) {
+            const item = ordered[nextOrderedIndex];
+            ordered[nextOrderedIndex] = null;
+            await options.onOrderedChunk(item.bytes, pieces[nextOrderedIndex], item.total);
+            nextOrderedIndex += 1;
+          }
+        });
+        return flushOperation;
+      };
+      const earlyHedge = createEarlyHedge(rescueReserve);
+      const pending = pieces.map(async (piece, index) => {
+        const result = await downloadPiece(piece, resolver, options.signal, options.kind || "media",
+          preferredFor(primaries[index], candidateUrls), true, 120 - Math.min(30, index), options.deadline, earlyHedge);
+        ordered[index] = result;
+        await flushOrdered();
+        return result;
+      });
+      options.onStartupScheduled?.();
+      const results = await Promise.all(pending);
+      await flushOperation;
+      const totals = results.map((item) => item.total).filter(Number.isSafeInteger);
+      if (totals.length && totals.some((value) => value !== totals[0])) throw new Error("不同 CDN 返回的文件总长度不一致");
+      return {
+        bytes: null,
+        byteLength: range.length,
+        pieceCount: pieces.length,
+        streamed: true,
+        total: totals[0] || null,
+        hosts: [...new Set(results.map((item) => new URL(item.url).hostname))]
       };
     }
 
@@ -4475,6 +4645,7 @@ const chrome = (() => {
         </summary>
         <div class="advanced-body">
           <section class="mode-select" aria-label="CDN 模式">
+            <label><input type="radio" name="mode" value="auto"><span>自动</span></label>
             <label><input type="radio" name="mode" value="mainland"><span>大陆</span></label>
             <label><input type="radio" name="mode" value="overseas"><span>海外</span></label>
             <label><input type="radio" name="mode" value="custom"><span>自定义</span></label>
@@ -4588,7 +4759,7 @@ const chrome = (() => {
     .switch input:checked + span { background: #fb7299; }
     .switch input:checked + span::after { transform: translateX(18px); }
     .switch input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 3px; }
-    .mode-select { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-bottom: 12px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--border); }
+    .mode-select { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin-bottom: 12px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--border); }
     .mode-select label { position: relative; }
     .mode-select input { position: absolute; opacity: 0; }
     .mode-select span { display: block; padding: 10px 6px; color: var(--muted); background: var(--surface); font-size: 12px; text-align: center; cursor: pointer; }
@@ -4919,7 +5090,7 @@ const chrome = (() => {
       radio.addEventListener("change", () => {
         if (!radio.checked) return;
         setMode(radio.value);
-        save({ mode: radio.value });
+        save({ mode: radio.value, modeChosen: true });
       });
     }
     for (const radio of shadow.querySelectorAll('input[name="takeover"]')) {
@@ -6052,7 +6223,8 @@ const chrome = (() => {
   function preconnectCdnNodes(route) {
     const factory = root.__BILI_CDN_RESOLVER_FACTORY__;
     const custom = settings.mode === "custom" ? settings.customHosts : [];
-    const hosts = custom.length ? custom : settings.mode === "overseas" ? factory?.OVERSEAS_HOSTS : factory?.MAINLAND_HOSTS;
+    const hosts = custom.length ? custom : settings.mode === "auto" ? factory?.hostProfile?.().top(3)
+      : settings.mode === "overseas" ? factory?.OVERSEAS_HOSTS : factory?.MAINLAND_HOSTS;
     const key = `${settings.mode}:${custom.join(",")}:${route}`;
     if (preconnectKey === key) return;
     const parent = document.head || document.documentElement;
@@ -6137,6 +6309,7 @@ const chrome = (() => {
       panel.dataset.btrStrategy = "native-ui-progressive-mse-0.8-core";
       panel.append(
         settingGroup("线程撕裂者 CDN", "btr-native-mode", [
+          { label: "自动（按实测）", value: "auto" },
           { label: "大陆 CDN", value: "mainland" },
           { label: "海外 CDN", value: "overseas" },
           { label: "自定义", value: "custom" }
@@ -6146,8 +6319,8 @@ const chrome = (() => {
       panel.addEventListener("change", (event) => {
         const input = event.target;
         if (!(input instanceof HTMLInputElement) || !input.checked) return;
-        if (input.name === "btr-native-mode" && ["mainland", "overseas", "custom"].includes(input.value)) {
-          root.postMessage({ channel: CHANNEL, type: "settings-update", payload: { mode: input.value } }, "*");
+        if (input.name === "btr-native-mode" && ["auto", "mainland", "overseas", "custom"].includes(input.value)) {
+          root.postMessage({ channel: CHANNEL, type: "settings-update", payload: { mode: input.value, modeChosen: true } }, "*");
         } else if (input.name === "btr-native-concurrency") {
           if (input.value === "auto") {
             root.postMessage({ channel: CHANNEL, type: "settings-update", payload: { autoConcurrency: true } }, "*");
@@ -6663,7 +6836,7 @@ const chrome = (() => {
     if (container && rangeTransport && !rangeTransport.supports(container)) {
       if (nativeCoreWait?.route !== route) nativeCoreWait = { route, at: Date.now() };
       if (Date.now() - nativeCoreWait.at < 3000) {
-        restartTimer = setTimeout(startPlayer, 250);
+        restartTimer = setTimeout(startPlayer, Date.now() - nativeCoreWait.at < 1500 ? 40 : 250);
         return;
       }
     } else {
@@ -6672,7 +6845,7 @@ const chrome = (() => {
     if (!container) {
       stats.playerState = stats.takeoverError?.route === route ? "error" : "waiting";
       schedulePublish();
-      restartTimer = setTimeout(startPlayer, 350);
+      restartTimer = setTimeout(startPlayer, performance.now() < 8000 ? 60 : 350);
       return;
     }
     // Where the compatibility mode cannot hold Bilibili's core, an episode is left to
@@ -6872,6 +7045,7 @@ const chrome = (() => {
       const serversChanged = settings.mode === "custom" && previous.customHosts.join(",") !== settings.customHosts.join(",");
       if (!hadLoadedSettings || previous.enabled !== settings.enabled || previous.takeover !== settings.takeover || previous.mode !== settings.mode || previous.concurrency !== settings.concurrency || previous.autoConcurrency !== settings.autoConcurrency || serversChanged) {
         const cdn = settings.mode === "overseas" ? "海外 CDN"
+          : settings.mode === "auto" ? "按实测速度自动选择的 CDN"
           : settings.mode !== "custom" ? "大陆 CDN"
             : settings.customHosts.length ? `自定义的 ${settings.customHosts.length} 个服务器` : "大陆 CDN（自定义里还没选服务器）";
         const threads = settings.autoConcurrency ? `线程数自动调整（当前 ${autoThreads?.threads() || 8}，8 到 64）` : `开启 ${settings.concurrency} 条下载线程`;
@@ -8036,7 +8210,7 @@ const chrome = (() => {
   const ERROR_NOTICE_ID = "__bilibili_thread_ripper_error_notice__";
   const ERROR_NOTICE_STYLE_ID = "__bilibili_thread_ripper_error_notice_style__";
   const THREAD_OPTIONS = Object.freeze([4, 8, 16, 32, 64, 128]);
-  const DEFAULTS = { enabled: true, liveEnabled: false, episodeEnabled: true, theme: "auto", concurrency: 8, autoConcurrency: true, takeover: "compat", mode: "mainland", customHosts: [], floatingButton: true, floatingButtonLeft: null, floatingButtonTop: null, debugNotices: false, errorNotices: false, debugCategories: {} };
+  const DEFAULTS = { enabled: true, liveEnabled: false, episodeEnabled: true, theme: "auto", concurrency: 8, autoConcurrency: true, takeover: "compat", mode: "auto", modeChosen: false, customHosts: [], floatingButton: true, floatingButtonLeft: null, floatingButtonTop: null, debugNotices: false, errorNotices: false, debugCategories: {} };
   // Settings of the old ArtPlayer version, of the removed compatibility modes, and the flag
   // of the first-run guide that 0.9.4.2 removed.
   const RETIRED_KEYS = ["statusNotice", "compatibilityMode", "volume", "danmaku", "danmakuFontSize", "subtitleLanguage", "subtitleLastLanguage", "btrOnboardingRevision"];
@@ -8058,7 +8232,9 @@ const chrome = (() => {
       autoConcurrency: input?.autoConcurrency !== false,
       takeover: input?.takeover === "full" && input?.takeoverChosen === true ? "full" : "compat",
       takeoverChosen: input?.takeoverChosen === true,
-      mode: ["overseas", "custom"].includes(input?.mode) ? input.mode : "mainland",
+      mode: ["overseas", "custom", "auto"].includes(input?.mode) ? input.mode
+        : input?.mode === "mainland" && input?.modeChosen === true ? "mainland" : "auto",
+      modeChosen: input?.modeChosen === true,
       customHosts: (Array.isArray(input?.customHosts) ? input.customHosts : [])
         .map((host) => String(host).trim().toLowerCase())
         .filter((host, index, all) => /^[a-z\d](?:[a-z\d.-]{0,251}[a-z\d])?$/.test(host) && all.indexOf(host) === index)
@@ -8282,7 +8458,7 @@ const chrome = (() => {
     latestStats = {
       version: String(input.version || ""),
       architecture: String(input.architecture || ""),
-      mode: ["overseas", "custom"].includes(input.mode) ? input.mode : "mainland",
+      mode: ["overseas", "custom", "auto", "mainland"].includes(input.mode) ? input.mode : "auto",
       playerState: String(input.playerState || "waiting").slice(0, 32),
       quality: String(input.quality || "").slice(0, 24),
       bufferedAhead: Math.max(0, Number(input.bufferedAhead) || 0),

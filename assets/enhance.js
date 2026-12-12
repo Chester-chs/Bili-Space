@@ -3677,9 +3677,10 @@ let cdnLatency={};
 function btrSync(){let v;try{v=typeof gmValues!=='undefined'?gmValues.sync:GM_INITIAL?.sync;}catch{}if(typeof v==='string')try{v=JSON.parse(v);}catch{v=null;}return v&&typeof v==='object'?v:{};}
 function saveBtrSync(patch){const next={...btrSync(),...patch};GM.setValue('sync',JSON.stringify(next));return next;}
 function cdnRows(){
-  const b=btrSync(),mode=['overseas','custom'].includes(b.mode)?b.mode:'mainland',chosen=new Set(Array.isArray(b.customHosts)?b.customHosts:[]);
+  // 「自动」按这台电脑实测的首字节时间和速度给所有节点排序（含 B 站给出的原始地址）；没亲手选过的旧默认「大陆」也算自动。
+  const b=btrSync(),mode=['overseas','custom','auto'].includes(b.mode)?b.mode:b.mode==='mainland'&&b.modeChosen===true?'mainland':'auto',chosen=new Set(Array.isArray(b.customHosts)?b.customHosts:[]);
   const nodes=[...CDN_NODES].sort((x,y)=>(cdnLatency[x[0]]??1e9)-(cdnLatency[y[0]]??1e9));
-  return `<div class="section-label">视频线路</div><div class="row"><label for="cdn-mode">下载视频用的服务器<span class="hint">线程撕裂者从这些 B 站服务器同时下载 · 重新打开视频后生效</span></label><select id="cdn-mode" style="max-width:220px">${[['mainland','自动 · 大陆节点'],['overseas','自动 · 海外节点'],['custom','指定节点']].map(([v,t])=>`<option value="${v}" ${v===mode?'selected':''}>${t}</option>`).join('')}</select></div>`+
+  return `<div class="section-label">视频线路</div><div class="row"><label for="cdn-mode">下载视频用的服务器<span class="hint">线程撕裂者从这些 B 站服务器同时下载 · 重新打开视频后生效</span></label><select id="cdn-mode" style="max-width:220px">${[['auto','自动 · 按实测最快'],['mainland','自动 · 大陆节点'],['overseas','自动 · 海外节点'],['custom','指定节点']].map(([v,t])=>`<option value="${v}" ${v===mode?'selected':''}>${t}</option>`).join('')}</select></div>`+
     `<div id="cdn-custom" ${mode==='custom'?'':'hidden'}>${nodes.map(([h,n])=>{const ms=cdnLatency[h];return `<div class="row"><label for="cdn-${h}">${escapeHtml(n)}<span class="hint">${h}</span></label><span class="status" style="margin-left:auto;margin-right:12px">${ms==null?'':ms<0?'超时':ms+' ms'}</span><input id="cdn-${h}" type="checkbox" data-cdn-host="${h}" ${chosen.has(h)?'checked':''}></div>`;}).join('')}</div>`+
     `<div class="actions"><button id="cdn-test" class="link">测速</button>${mode==='custom'?'<button id="cdn-fastest" class="link">选最快的 3 个</button>':''}<span class="status" id="cdn-status"></span></div>`;
 }
@@ -4074,7 +4075,7 @@ button[data-tab=developer][hidden]{display:none!important}
     if(b?.id==='header-reset'){update(Object.fromEntries(HEADER_ITEMS.map(([key])=>[key,true])));toast('已恢复顶部默认布局');}
     if(b?.id==='rescan'){markAds();renderSettings();}
     if(b?.id==='feedback-open'){openFeedback();return;}if(b?.id==='whats-new-open'){closeSettings();openWhatsNew();return;}if(b?.id==='share-open'){closeSettings();showShare();return;}if(b?.id==='cdn-test'){cdnTest();return;}
-    if(b?.id==='cdn-fastest'){const fast=Object.entries(cdnLatency).filter(([,ms])=>ms>=0).sort((a,b)=>a[1]-b[1]).slice(0,3).map(([h])=>h);if(!fast.length){toast('先点「测速」');return;}saveBtrSync({mode:'custom',customHosts:fast});renderSettings();toast('已选最快的 '+fast.length+' 个节点，重新打开视频后生效');return;}
+    if(b?.id==='cdn-fastest'){const fast=Object.entries(cdnLatency).filter(([,ms])=>ms>=0).sort((a,b)=>a[1]-b[1]).slice(0,3).map(([h])=>h);if(!fast.length){toast('先点「测速」');return;}saveBtrSync({mode:'custom',modeChosen:true,customHosts:fast});renderSettings();toast('已选最快的 '+fast.length+' 个节点，重新打开视频后生效');return;}
     if(b?.id==='btr-settings'){closeSettings();if(!PREFS.btr)toast('请先开启线程撕裂者并刷新页面');else document.dispatchEvent(new CustomEvent('btr-userscript-open-settings'));}
     if(b?.id==='reload')native('window',{action:'reload'});
     if(b?.id==='pip-action'){closeSettings();requestPip();}
@@ -4084,8 +4085,8 @@ button[data-tab=developer][hidden]{display:none!important}
     if(b?.id==='downloader-browse')native('downloader',{action:'browse'});
   });
   shadow.addEventListener('change',e=>{
-    if(e.target?.id==='cdn-mode'){saveBtrSync({mode:e.target.value});renderSettings();toast('已保存，重新打开视频后生效');return;}
-    if(e.target?.dataset?.cdnHost){const hosts=new Set(btrSync().customHosts||[]);if(e.target.checked)hosts.add(e.target.dataset.cdnHost);else hosts.delete(e.target.dataset.cdnHost);saveBtrSync({mode:'custom',customHosts:[...hosts]});toast(hosts.size?`已选 ${hosts.size} 个节点，重新打开视频后生效`:'一个都没选时按大陆节点自动选择');return;}
+    if(e.target?.id==='cdn-mode'){saveBtrSync({mode:e.target.value,modeChosen:true});renderSettings();toast('已保存，重新打开视频后生效');return;}
+    if(e.target?.dataset?.cdnHost){const hosts=new Set(btrSync().customHosts||[]);if(e.target.checked)hosts.add(e.target.dataset.cdnHost);else hosts.delete(e.target.dataset.cdnHost);saveBtrSync({mode:'custom',modeChosen:true,customHosts:[...hosts]});toast(hosts.size?`已选 ${hosts.size} 个节点，重新打开视频后生效`:'一个都没选时按大陆节点自动选择');return;}
     const list=e.target?.dataset?.blockList;if(list){const lines=[...new Set(e.target.value.split(/\r?\n/).map(x=>x.trim()).filter(x=>x&&x.length<=60))].slice(0,300);update({[list]:lines});e.target.value=lines.join('\n');toast(lines.length?`已保存 ${lines.length} 条`:'已清空');return;}
     if(e.target?.dataset?.pref==='settingsZoom')update({settingsZoom:Math.min(160,Math.max(80,Math.round(Number(e.target.value)||100)))});});
   shadow.addEventListener('input',e=>{
