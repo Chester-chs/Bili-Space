@@ -445,11 +445,14 @@ const chrome = (() => {
     let hosts = {};
     try {
       const saved = JSON.parse(storage?.getItem(PROFILE_KEY) || "{}");
-      for (const [host, item] of Object.entries(saved || {})) {
-        if (!core.normalizeCdnHost(host) || !item || typeof item !== "object") continue;
-        const ttfb = Number(item.t), bps = Number(item.b), at = Number(item.at), failures = Number(item.f) || 0;
+      for (const [raw, item] of Object.entries(saved || {})) {
+        const host = core.normalizeCdnHost(raw);
+        if (!host || !item || typeof item !== "object") continue;
+        const ttfb = Number(item.t), bps = Number(item.b), failures = Number(item.f) || 0;
+        // A record from the future (clock change, edited storage) counts as made now.
+        const at = Math.min(now(), Number(item.at) || 0), fa = Math.min(now(), Number(item.fa) || 0);
         if (!(at > 0)) continue;
-        hosts[host] = { t: ttfb > 0 && ttfb < 60000 ? ttfb : 0, b: bps > 0 && bps < 1e10 ? bps : 0, n: Math.min(20, Number(item.n) || 0), f: Math.max(0, Math.min(10, failures)), at };
+        hosts[host] = { t: ttfb > 0 && ttfb < 60000 ? ttfb : 0, b: bps > 0 && bps < 2e9 ? bps : 0, n: Math.min(20, Number(item.n) || 0), f: Math.max(0, Math.min(10, failures)), at, fa };
       }
     } catch (_error) { hosts = {}; }
     let saveTimer = null;
@@ -461,40 +464,53 @@ const chrome = (() => {
         storage?.setItem(PROFILE_KEY, JSON.stringify(hosts));
       } catch (_error) {}
     }
-    function schedule() { if (!saveTimer) saveTimer = setTimeout(persist, 2000); }
-    // weight: how much an old record still counts (1 fresh, 0.5 after a half-life).
+    function schedule() { if (!saveTimer) saveTimer = setTimeout(persist, 10000); }
+    // weight: how much an old speed record still counts (1 fresh, 0.5 after a half-life). Failures fade on their own clock.
     function weight(item) { return item ? 0.5 ** (Math.max(0, now() - item.at) / PROFILE_HALF_LIFE_MS) : 0; }
+    function failureWeight(item) { return item?.fa ? 0.5 ** (Math.max(0, now() - item.fa) / PROFILE_HALF_LIFE_MS) : 0; }
+    function penalty(item) { return 1 + Math.min(4, (item?.f || 0) * failureWeight(item)); }
     return Object.freeze({
       // ttfbMs: time to the response headers; bps: body bytes per second after them.
       record(host, { ttfbMs = 0, bps = 0, failed = false } = {}) {
-        if (!core.normalizeCdnHost(host)) return;
+        host = core.normalizeCdnHost(host);
+        if (!host) return;
         const old = hosts[host], w = weight(old), mix = (previous, value, rate) => previous > 0 ? previous * (1 - rate) + value * rate : value;
-        const item = old ? { ...old } : { t: 0, b: 0, n: 0, f: 0, at: now() };
+        const item = old ? { ...old } : { t: 0, b: 0, n: 0, f: 0, at: 0, fa: 0 };
         // A faded record moves faster toward what the node does now.
         const rate = Math.min(0.8, 0.35 + (1 - w) * 0.45);
-        if (failed) item.f = Math.min(10, (item.f || 0) * w + 1);
-        else {
+        if (failed) {
+          item.f = Math.min(10, (item.f || 0) * failureWeight(item) + 1);
+          item.fa = now();
+        } else {
+          // Only a measured speed renews the record's age: a short reply proves the node answers, nothing more.
+          if (!(bps > 0)) return;
           if (ttfbMs > 0) item.t = mix(item.t, ttfbMs, rate);
-          if (bps > 0) { item.b = mix(item.b, bps, rate); item.n = Math.min(20, (item.n || 0) + 1); }
-          item.f = Math.max(0, (item.f || 0) * w - 0.5);
+          item.b = mix(item.b, bps, rate);
+          item.n = Math.min(20, (item.n || 0) + 1);
+          item.f = Math.max(0, (item.f || 0) * failureWeight(item) - 0.5);
+          item.at = now();
         }
-        item.at = now();
+        if (!item.at && !item.fa) return;
         hosts[host] = item;
         schedule();
       },
       // Expected milliseconds to fetch this many bytes from the host, or Infinity when unknown.
       expectedMs(host, bytes = 512 * 1024) {
-        const item = hosts[host], w = weight(item);
-        if (!item || !(item.b > 0) || w < 0.05) return Infinity;
+        const item = hosts[host];
+        if (!this.known(host)) return Infinity;
         // Recent failures make a node look slower, never unusable: its next transfer decides.
-        return ((item.t || 300) + bytes * 1000 / item.b) * (1 + Math.min(4, (item.f || 0) * w));
+        return ((item.t || 300) + bytes * 1000 / item.b) * penalty(item);
       },
-      bps(host) {
-        const item = hosts[host], w = weight(item);
-        return item && item.b > 0 && w >= 0.05 ? item.b / (1 + Math.min(4, (item.f || 0) * w)) : 0;
+      // The same node seen the way a session measures it: bytes over the whole request, first byte included.
+      effectiveBps(host, bytes = 512 * 1024) {
+        const ms = this.expectedMs(host, bytes);
+        return Number.isFinite(ms) && ms > 0 ? bytes * 1000 / ms : 0;
       },
-      known(host) { const item = hosts[host]; return !!item && item.b > 0 && weight(item) >= 0.05; },
-      ttfb(host) { const item = hosts[host]; return item && item.t > 0 && weight(item) >= 0.05 ? item.t : 0; },
+      // A record older than about half a day no longer counts; the node is measured again.
+      known(host) { const item = hosts[host]; return !!item && item.b > 0 && weight(item) >= 0.25; },
+      // How fresh the record is, 0 to 1.
+      confidence(host) { return this.known(host) ? weight(hosts[host]) : 0; },
+      ttfb(host) { const item = hosts[host]; return this.known(host) && item.t > 0 ? item.t : 0; },
       // The hosts expected to deliver a typical piece soonest, for opening connections early.
       top(count = 3) {
         return Object.keys(hosts).filter((host) => this.known(host))
@@ -669,15 +685,25 @@ const chrome = (() => {
       return Boolean(item?.lastMeasuredAt) && now - item.lastMeasuredAt < MEASUREMENT_TTL_MS;
     };
     const automatic = () => getMode?.() === "auto";
-    const hostKey = (url) => { try { return new URL(url).hostname.toLowerCase(); } catch (_error) { return ""; } };
-    // In the automatic mode a node starts from what this computer measured of it before, and a
-    // fresh measurement of this file replaces that record.
-    const effectiveBps = (url) => measuredNow(url) ? measurement(url)?.bps || 0 : automatic() ? hostProfile().bps(hostKey(url)) : 0;
-    const expectedMs = (url, bytes = 512 * 1024) => {
-      const bps = effectiveBps(url);
-      if (!(bps > 0)) return Infinity;
-      return (hostProfile().ttfb(hostKey(url)) || 250) + bytes * 1000 / bps;
+    const hostKeys = new Map();
+    const hostKey = (url) => {
+      let host = hostKeys.get(url);
+      if (host === undefined) {
+        try { host = new URL(url).hostname.toLowerCase(); } catch (_error) { host = ""; }
+        if (hostKeys.size > 256) hostKeys.clear();
+        hostKeys.set(url, host);
+      }
+      return host;
     };
+    // In the automatic mode a node starts from what this computer measured of it before, and a
+    // fresh measurement of this file replaces that record. Both are bytes over the whole request.
+    const effectiveBps = (url) => measuredNow(url) ? measurement(url)?.bps || 0 : automatic() ? hostProfile().effectiveBps(hostKey(url)) : 0;
+    const expectedMs = (url, bytes = 512 * 1024) => {
+      if (measuredNow(url)) { const bps = measurement(url)?.bps || 0; return bps > 0 ? bytes * 1000 / bps : Infinity; }
+      return automatic() ? hostProfile().expectedMs(hostKey(url), bytes) : Infinity;
+    };
+    // A node known only from an older record (over an hour) is explored again instead of carrying segments on trust.
+    const recent = (url) => measuredNow(url) || (automatic() && hostProfile().confidence(hostKey(url)) >= 0.89);
     const bySpeed = (a, b) => {
       // Sorting is stable: nodes with nothing measured keep Bilibili's own order, its addresses first.
       if (automatic()) {
@@ -750,7 +776,7 @@ const chrome = (() => {
         // While fewer nodes are measured than a segment uses, the free places go to the others
         // as well: the downloader gives an unmeasured node only a trial piece or two, so
         // finding the good nodes quickly costs little.
-        const known = (url) => measuredNow(url, now) || (automatic() && effectiveBps(url) > 0);
+        const known = (url) => measuredNow(url, now) || (automatic() && recent(url));
         const measured = pool.filter(known);
         const rest = pool.filter((url) => !known(url));
         const places = Math.min(rest.length, Math.max(1, width - measured.length));
@@ -848,7 +874,7 @@ const chrome = (() => {
     // The measured download speed of an address, for weighting piece assignments. 0 when
     // there is none or it has gone stale.
     const speed = (url) => effectiveBps(url);
-    return Object.freeze({ allows, automatic, expectedMs, failure, ordered, rangeCandidates, rescueCandidates, sample, speed, startupCandidates, status, success, urls });
+    return Object.freeze({ allows, automatic, expectedMs, failure, ordered, rangeCandidates, recent, rescueCandidates, sample, speed, startupCandidates, status, success, urls });
   }
 
   root.__BILI_CDN_RESOLVER_FACTORY__ = Object.freeze({
@@ -1567,9 +1593,15 @@ const chrome = (() => {
       const totalTimer = setTimeout(() => controller.abort(new DOMException("CDN 子块总耗时超限", "TimeoutError")), settings.attemptTimeoutMs);
       const startedAt = performance.now();
       let headersAt = 0;
-      const host = (() => { try { return new URL(url).hostname.toLowerCase(); } catch (_error) { return ""; } })();
-      const profile = root.__BILI_CDN_RESOLVER_FACTORY__?.hostProfile?.();
-      const bodyBps = () => headersAt && received.bytes >= SPEED_SAMPLE_MIN_BYTES ? received.bytes * 1000 / Math.max(1, performance.now() - headersAt) : 0;
+      const factory = root.__BILI_CDN_RESOLVER_FACTORY__;
+      // Only ordinary nodes are recorded: relay and P2P host names carry other people's addresses and change all the time.
+      const host = (() => { try { return factory?.isRelayUrl?.(url) ? "" : new URL(url).hostname.toLowerCase(); } catch (_error) { return ""; } })();
+      const profile = host && /(?:^|\.)(?:bilivideo\.(?:com|cn)|akamaized\.net)$/.test(host) ? factory?.hostProfile?.() : null;
+      // Body speed after the headers; a reply that arrived in one burst says nothing about the rate.
+      const bodyBps = () => {
+        const bodyMs = headersAt ? performance.now() - headersAt : 0;
+        return received.bytes >= SPEED_SAMPLE_MIN_BYTES && bodyMs >= 20 ? received.bytes * 1000 / bodyMs : 0;
+      };
       const report = event => {
         const elapsedMs = Math.max(1, performance.now() - startedAt);
         const bps = received.bytes * 1000 / elapsedMs;
@@ -1619,8 +1651,12 @@ const chrome = (() => {
           resolver.sample(url, received.bytes * 1000 / Math.max(1, performance.now() - startedAt));
         }
         // A copy cut off because another one won still measured its node; a refused or stalled one failed.
+        // Only the node's own trouble counts: a time-out, a network error or a server error. A refused address (4xx), a
+        // reply that did not match the range, or an offline computer says nothing about the node.
+        const status = Number(error?.status) || 0;
+        const nodeFault = error?.name === "TimeoutError" || error?.name === "TypeError" || status >= 500;
         if (canceled) { if (bodyBps()) profile?.record(host, { ttfbMs: headersAt ? headersAt - startedAt : 0, bps: bodyBps() }); }
-        else profile?.record(host, { failed: true });
+        else if (nodeFault && root.navigator?.onLine !== false) profile?.record(host, { failed: true });
         // Received bytes tell a dead node (0 KiB) apart from a transfer that stalled midway.
         resolver.failure(url, error, received.bytes);
         if (settings.autoConcurrency) {
@@ -2023,7 +2059,10 @@ const chrome = (() => {
       // The automatic mode skips the probe when it already knows nodes: the pieces start at once on
       // them, and the probe's extra round trip (half a second to a distant node) is saved.
       const knownUrls = resolver.automatic?.() ? candidateUrls.filter((url) => resolver.speed(url) > 0) : [];
-      if (knownUrls.length) return downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls);
+      // A single node known only from an older record is probed like an unknown one: it may have changed.
+      if (knownUrls.length >= 2 || (knownUrls.length === 1 && resolver.recent?.(knownUrls[0]))) {
+        return downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls);
+      }
       const headLength = Math.min(range.length, Math.max(64 * 1024, settings.minChunkBytes));
       const head = {
         index: 0,
@@ -6279,10 +6318,10 @@ const chrome = (() => {
     const custom = settings.mode === "custom" ? settings.customHosts : [];
     const hosts = custom.length ? custom : settings.mode === "auto" ? factory?.hostProfile?.().top(3)
       : settings.mode === "overseas" ? factory?.OVERSEAS_HOSTS : factory?.MAINLAND_HOSTS;
-    const key = `${settings.mode}:${custom.join(",")}:${route}`;
+    const key = `${settings.mode}:${custom.join(",")}:${(hosts || []).join(",")}:${route}`;
     if (preconnectKey === key) return;
     const parent = document.head || document.documentElement;
-    if (!Array.isArray(hosts) || !parent) return;
+    if (!Array.isArray(hosts) || !hosts.length || !parent) return;
     preconnectKey = key;
     for (const link of document.querySelectorAll("link[data-btr-preconnect]")) link.remove();
     for (const host of hosts) {

@@ -63,7 +63,7 @@ test('the node profile learns, fades with age, survives a reload and ignores for
   p.flush();
   const saved=JSON.parse(store.get('BTR.cdnProfile.v1'));
   assert.deepEqual(Object.keys(saved).sort(),['upos-hz-mirrorakam.akamaized.net','upos-sz-mirrorcosov.bilivideo.com']);
-  for(const item of Object.values(saved))assert.deepEqual(Object.keys(item).sort(),['at','b','f','n','t']);
+  for(const item of Object.values(saved))assert.deepEqual(Object.keys(item).sort(),['at','b','f','fa','n','t']);
   const again=cdn.createHostProfile(storage,()=>clock.now);
   assert.ok(again.known('upos-sz-mirrorcosov.bilivideo.com'));
   // After a few days the record no longer counts and the node is measured again.
@@ -184,4 +184,32 @@ test('without records, in fixed modes or on other platforms Bilibili keeps its o
     ctx.__playinfo__=manifest();
     assert.match(ctx.__playinfo__.data.dash.video[0].baseUrl,/mirrorcosov/,JSON.stringify(opts));
   }
+});
+
+test('failures, short replies and refused addresses do not refresh or poison a node record',()=>{
+  const clock={now:7000000};
+  const {cdn}=load({clock});
+  const p=cdn.createHostProfile(null,()=>clock.now);
+  p.record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:20,bps:20e6});
+  clock.now+=3*24*3600*1000;
+  assert.equal(p.known('upos-hz-mirrorakam.akamaized.net'),false);
+  // A failure or a reply too short to measure keeps the old speed record old.
+  p.record('upos-hz-mirrorakam.akamaized.net',{failed:true});
+  p.record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:15,bps:0});
+  assert.equal(p.known('upos-hz-mirrorakam.akamaized.net'),false);
+  // Relay hosts are not ordinary nodes and are never recorded by the downloader.
+  assert.match(src,/factory\?\.isRelayUrl\?\.\(url\) \? "" :/);
+  // 4xx refusals and offline computers do not count as node faults.
+  assert.match(src,/nodeFault = error\?\.name === "TimeoutError" \|\| error\?\.name === "TypeError" \|\| status >= 500/);
+});
+
+test('a single node known only from an older record is probed again',async()=>{
+  const clock={now:8000000};
+  const {cdn,dl,core}=load({clock});
+  cdn.hostProfile().record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:15,bps:20e6});
+  clock.now+=3*3600*1000; // three hours: still a usable record, but not recent
+  const resolver=cdn.createResolver(rep,()=>'auto');
+  const akamai=resolver.urls().find(u=>u.includes('akamaized'));
+  assert.ok(resolver.speed(akamai)>0);
+  assert.equal(resolver.recent(akamai),false);
 });
