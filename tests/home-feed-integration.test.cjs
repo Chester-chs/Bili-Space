@@ -132,3 +132,37 @@ test('a video marked watched by another view updates earlier cards before the ne
   assert.equal(other.dataset.bsFiltered, undefined);
   assert.equal(list.lastElementChild.dataset.bsFeed, 'card');
 });
+
+test('a failed uploader fan lookup lets the card through and waits ten minutes before asking again', async t => {
+  let asked = 0, closed = false;
+  // Offline, 412 risk control or a timeout: the request fails after a network round trip.
+  const fetchImpl = async url => {
+    if (!/relation\/stat/.test(String(url))) return {ok:true, json:async () => ({code:-101, data:{isLogin:false}})};
+    if (closed) return new Promise(() => {});
+    asked++;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    throw new TypeError('Failed to fetch');
+  };
+  const a = app({fetchImpl, config:{hideAds:true, experimentalControlsV1:true, feedMinFans:1000},
+    html:`<body><div id="i_cecream"><main class="bili-feed4-layout"><div class="feed2">
+      <div class="feed-list">${card(101)}</div>
+    </div></main></div></body>`});
+  t.after(() => { closed = true; a.close(); });
+  const w = a.w, list = w.document.querySelector('.feed-list'), first = list.firstElementChild;
+  for (const end = Date.now() + 10000; !asked; await new Promise(resolve => setTimeout(resolve, 20)))
+    if (Date.now() > end) assert.fail('timed out waiting for the first lookup');
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(asked, 1);
+  assert.equal(first.dataset.bsFeed, 'card');
+  assert.equal(first.dataset.bsFiltered, undefined);
+  list.insertAdjacentHTML('beforeend', card(101));
+  await settle();
+  assert.equal(asked, 1);
+  assert.equal(list.lastElementChild.dataset.bsFiltered, undefined);
+  const now = w.Date.now();
+  w.Date.now = () => now + 10 * 60000;
+  list.insertAdjacentHTML('beforeend', card(101));
+  await settle();
+  await settle();
+  assert.equal(asked, 2);
+});
