@@ -503,6 +503,25 @@ test('a frame-generation cap above the refresh rate shows a source at the refres
   assert.equal(w.BiliSpace.enhancer().interpolating,true);
 });
 
+test('a mouse click leaves no focus in the 超分 control, so its menu closes when the pointer leaves',t=>{
+  const env=setup(t),{w,d}=env;
+  installGpu(w);
+  const control=d.querySelector('.bs-sr-ctrl'),style=d.getElementById('bs-fi-ctrl-style').textContent;
+  // A mouse press focuses the control (it has a tab stop) or the button under it. The menu opens for hover and for keyboard
+  // focus only.
+  assert.doesNotMatch(style,/focus-within/);
+  assert.match(style,/\.bs-sr-ctrl:focus-visible \.bs-fi-menu\{display:block\}/);
+  const click=(target,detail)=>target.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true,detail}));
+  for(const target of [d.querySelector('[data-bs-view="stats"]'),d.querySelector('[data-bs-view="original"]'),control.querySelector('[data-sr-model="general"]'),control.querySelector('.bs-fi-ctrl-text')]){
+    (target.closest('button')||control).focus();
+    click(target,1);
+    assert.equal(control.contains(d.activeElement),false,target.textContent);
+  }
+  // Enter or Space on a focused item clicks with detail 0: focus stays for the next Tab.
+  const stats=d.querySelector('[data-bs-view="stats"]');
+  stats.focus();click(stats,0);
+  assert.equal(d.activeElement,stats);
+});
 
 // VideoEnhancer.prototype on its own, as the page defines it.
 function enhancerLibrary(prefs){
