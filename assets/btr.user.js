@@ -460,10 +460,12 @@ const chrome = (() => {
       } catch (_error) { return {}; }
       return parsed;
     }
-    // Two records of one node: the speed from the newer measurement, the failures from the newer failure.
+    // Two records of one node: the speed from the newer measurement, the failures from the newer failure. With the same
+    // failure time the record measured last wins: a success after the failure lowered its count.
     function combine(left, right) {
       if (!left || !right) return left || right;
-      const speed = right.at > left.at ? right : left, failure = (right.fa || 0) > (left.fa || 0) ? right : left;
+      const speed = right.at > left.at ? right : left;
+      const failure = (right.fa || 0) !== (left.fa || 0) ? ((right.fa || 0) > (left.fa || 0) ? right : left) : speed;
       return { t: speed.t, b: speed.b, n: speed.n, at: speed.at, f: failure.f, fa: failure.fa };
     }
     function merge(into, from) {
@@ -2113,8 +2115,9 @@ const chrome = (() => {
       // them, and the probe's extra round trip (half a second to a distant node) is saved.
       const knownUrls = resolver.automatic?.() ? candidateUrls.filter((url) => resolver.speed(url) > 0) : [];
       // A single node known only from an older record is probed like an unknown one: it may have changed.
+      // Small index and initialization ranges do not count as the opening media segment.
       const opened = startupRanges.get(resolver) || 0;
-      startupRanges.set(resolver, opened + 1);
+      if (range.length >= 256 * 1024) startupRanges.set(resolver, opened + 1);
       if (knownUrls.length >= 2 || (knownUrls.length === 1 && resolver.recent?.(knownUrls[0]))) {
         return downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls, opened > 0);
       }

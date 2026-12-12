@@ -285,8 +285,23 @@ test('the manifest only moves a node measured within the hour, and never a relay
   m.data.dash.video[0].baseUrl=relay;m.data.dash.video[0].base_url=relay;
   fresh.ctx.__playinfo__=m;
   assert.equal(fresh.ctx.__playinfo__.data.dash.video[0].baseUrl,relay);
-  // The header view and other pages without a manifest never create the shared record.
-  const quiet=loadOrdering();
+  // The header view and other pages without a manifest never create the shared record (no pagehide writer).
+  const quiet=loadOrdering(),listeners=[];
+  quiet.ctx.addEventListener=type=>listeners.push(type);
   quiet.ctx.__playinfo__={data:{}};
-  assert.match(src,/if \(!dash\) return 0;\s*const factory = root\.__BILI_CDN_RESOLVER_FACTORY__;\s*const profile = factory\?\.hostProfile\?\.\(\);/);
+  assert.deepEqual(listeners,[],'no profile was created for a page without a manifest');
+  quiet.ctx.__playinfo__=manifest();
+  assert.ok(listeners.includes('pagehide'),'a page with a manifest creates it');
+});
+
+test('a success after a failure keeps its lower failure count when pages merge, and small ranges do not open a video',()=>{
+  const store=new Map(),clock={now:5000000};
+  const {cdn}=load({store,clock});
+  const storage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v))};
+  const a=cdn.createHostProfile(storage,()=>clock.now),host='upos-sz-mirrorali.bilivideo.com';
+  a.record(host,{ttfbMs:40,bps:5e6});a.record(host,{failed:true});a.flush();
+  const failedOnce=JSON.parse(store.get('BTR.cdnProfile.v1'))[host].f;
+  clock.now+=1000;a.record(host,{ttfbMs:40,bps:5e6});a.flush();
+  assert.ok(JSON.parse(store.get('BTR.cdnProfile.v1'))[host].f<failedOnce,'the success lowered the stored failure count');
+  assert.match(src,/if \(range\.length >= 256 \* 1024\) startupRanges\.set\(resolver, opened \+ 1\);/);
 });
