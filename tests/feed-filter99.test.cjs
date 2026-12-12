@@ -36,6 +36,15 @@ test('an uploader whose fans could not be looked up is not asked again by later 
   await filter.keep([item(1)]);
   assert.deepEqual(mids(),['1','2','1']);
 });
+test('a fan lookup that never answers is given up and counts as failed',async t=>{
+  const {filter,w,asked}=make(t,{feedMinFans:1000},()=>new Promise(()=>{}));
+  // Shorten the eight-second deadline only.
+  const wait=w.setTimeout;w.setTimeout=(fn,ms,...rest)=>wait.call(w,fn,ms===8000?20:ms,...rest);
+  const ended=await Promise.race([filter.learnFans([1]).then(()=>true),new Promise(resolve=>setTimeout(resolve,3000,false))]);
+  assert.equal(ended,true);
+  await filter.keep([item(1)]);
+  assert.equal(asked.length,1);
+});
 test('watched and hidden videos stay away only when asked to',async t=>{
   const {filter}=make(t,{feedHideWatched:true});filter.markWatched([bv(1),'bad']);filter.hide(bv(2));
   assert.deepEqual(ids(await filter.keep([item(1),item(2),item(3)])),[bv(3)]);

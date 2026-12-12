@@ -208,3 +208,29 @@ test('the feed request and the page cards share one ten-minute pause for uploade
   assert.equal(list.lastElementChild.dataset.bsFeed, 'card');
   assert.equal(list.lastElementChild.dataset.bsFiltered, undefined);
 });
+
+test('a fan lookup that never answers is given up, and later cards are still checked', async t => {
+  const signals = new Map();
+  const fetchImpl = async (url, init) => {
+    const mid = String(url).match(/relation\/stat\?vmid=(\d+)/)?.[1];
+    if (!mid) return {ok:true, json:async () => ({code:-101, data:{isLogin:false}})};
+    signals.set(mid, init?.signal);
+    if (mid === '101') return new Promise(() => {}); // A stalled connection.
+    return {ok:true, json:async () => ({code:0, data:{follower:50}})};
+  };
+  const a = app({fetchImpl, config:{hideAds:true, experimentalControlsV1:true, feedMinFans:1000}, html:feedPage('')});
+  t.after(a.close);
+  await settle();
+  const w = a.w, list = w.document.querySelector('.feed-list'), wait = w.setTimeout;
+  // Shorten only the eight-second lookup deadline.
+  w.setTimeout = (fn, ms, ...rest) => wait.call(w, fn, ms === 8000 ? 500 : ms, ...rest);
+  list.insertAdjacentHTML('beforeend', card(101));
+  const stalled = list.lastElementChild;
+  await until(() => signals.has('101'), 'the stalled lookup');
+  list.insertAdjacentHTML('beforeend', card(202));
+  const later = list.lastElementChild;
+  await until(() => later.dataset.bsFiltered === 'fans', 'the later card to be checked');
+  assert.equal(signals.get('101')?.aborted, true);
+  assert.equal(stalled.dataset.bsFeed, 'card');
+  assert.equal(stalled.dataset.bsFiltered, undefined);
+});

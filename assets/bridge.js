@@ -4,7 +4,7 @@ if(typeof INITIAL!=='undefined'&&INITIAL&&INITIAL.hdrVideo===false&&typeof windo
 // 推荐过滤：首页和精选共用。在接口返回时就把不要的去掉（不留空格子），服务器直出的头几张卡片由 enhance.js 按同一套规则收起。
 // 看过的视频、不想看的视频、UP 主粉丝数只记在本机 localStorage（同一个 www.bilibili.com，首页和视频标签共用）。
 const feedFilter=(()=>{
-  const WATCHED='bs-watched',HIDDEN='bs-feed-hidden',FANS='bs-up-fans',LIMIT={[WATCHED]:4000,[HIDDEN]:1000,[FANS]:2000},FANS_AGE=7*86400,FANS_RETRY=10*60000;
+  const WATCHED='bs-watched',HIDDEN='bs-feed-hidden',FANS='bs-up-fans',LIMIT={[WATCHED]:4000,[HIDDEN]:1000,[FANS]:2000},FANS_AGE=7*86400,FANS_RETRY=10*60000,FANS_WAIT=8000;
   let prefs=typeof INITIAL==='undefined'?{}:INITIAL,followOffset='',followDone=false;
   const known=new Map(),asking=new Map(),fansFailed=new Map(),now=()=>Math.floor(Date.now()/1000);
   const fansPaused=mid=>Date.now()-(fansFailed.get(String(mid))??-Infinity)<FANS_RETRY;
@@ -31,13 +31,19 @@ const feedFilter=(()=>{
     if(num('feedMinFans')&&it.mid){const fans=load(FANS)[it.mid];if(!fans)return fansPaused(it.mid)?'':'pending';if(fans[0]<num('feedMinFans'))return 'fans';}
     return '';
   }
+  // 8 秒没回也算没问到，顺手取消请求：卡住的请求会让首页一直等它，后面加的卡片都没人查
+  function lookupFans(mid){
+    const stop=typeof AbortController==='function'?new AbortController():null;let timer;
+    const answer=realFeedFetch('https://api.bilibili.com/x/relation/stat?vmid='+mid,stop?{signal:stop.signal}:{}).then(r=>r.json()).then(j=>Number.isFinite(j?.data?.follower)?j.data.follower:null);
+    return Promise.race([answer,new Promise(resolve=>{timer=setTimeout(resolve,FANS_WAIT,null);})]).catch(()=>null).finally(()=>{clearTimeout(timer);stop?.abort();asking.delete(mid);});
+  }
   // 粉丝数接口不用登录；同时最多问 6 个，问到的记一周。
-  // 没问到（断网、412 风控）或存不下的 UP 主先放行，10 分钟内不再问。首页接口、直出卡片和精选共用这一份记录，不然每来一页、每加一批卡片都要再问一遍
+  // 没问到（断网、412 风控、超时）或存不下的 UP 主先放行，10 分钟内不再问。首页接口、直出卡片和精选共用这一份记录，不然每来一页、每加一批卡片都要再问一遍
   async function learnFans(mids){
     if(!num('feedMinFans'))return;const have=load(FANS),old=now()-FANS_AGE,fresh={},done=[];
     const todo=[...new Set(mids.map(String))].filter(m=>Number(m)>0&&!(have[m]?.[1]>old)&&!fansPaused(m));
     const ask=async()=>{while(todo.length){const mid=todo.shift();
-      const job=asking.get(mid)||realFeedFetch('https://api.bilibili.com/x/relation/stat?vmid='+mid).then(r=>r.json()).then(j=>Number.isFinite(j?.data?.follower)?j.data.follower:null).catch(()=>null).finally(()=>asking.delete(mid));
+      const job=asking.get(mid)||lookupFans(mid);
       asking.set(mid,job);const n=await job;done.push(mid);if(n!=null)fresh[mid]=[n,now()];}};
     await Promise.all(Array.from({length:6},ask));if(Object.keys(fresh).length)put(FANS,fresh);
     if(!done.length)return;const saved=load(FANS),at=Date.now();
