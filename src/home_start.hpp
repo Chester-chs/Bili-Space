@@ -85,14 +85,15 @@ void finish(const char* why){
 void dismiss(const char* why="stopped"){finish(why);}
 // 按记录算出点击区域、顶栏的下沿和当前页下划线归哪一项
 void prepare(){
-    hits.clear();headerBottom=0;indicator=owner=-1;
+    hits.clear();headerBottom=int(stripBottom(shown[0]));indicator=owner=-1;
     for(int p=0;p<2;++p)for(size_t i=0;i<shown[p].items.size();++i){
         const auto& it=shown[p].items[i];
-        if(p==0)headerBottom=std::max<int>(headerBottom,it.r.bottom);
-        if(it.kind==Kind::link&&!it.href.empty())hits.push_back({it.r,p,i,it.href,0});
-        else if(it.kind==Kind::minimize)hits.push_back({it.r,p,i,{},SC_MINIMIZE});
-        else if(it.kind==Kind::maximize)hits.push_back({it.r,p,i,{},SC_MAXIMIZE});
-        else if(it.kind==Kind::close)hits.push_back({it.r,p,i,{},SC_CLOSE});
+        // 频道的点击区域不伸进顶栏那一条：记录已经查过不伸进去，贴边那 2 像素也留给顶栏（拖动窗口）
+        RECT r=it.r;if(p==1)r.top=std::max<LONG>(r.top,headerBottom);
+        if(it.kind==Kind::link&&!it.href.empty())hits.push_back({r,p,i,it.href,0});
+        else if(it.kind==Kind::minimize)hits.push_back({r,p,i,{},SC_MINIMIZE});
+        else if(it.kind==Kind::maximize)hits.push_back({r,p,i,{},SC_MAXIMIZE});
+        else if(it.kind==Kind::close)hits.push_back({r,p,i,{},SC_CLOSE});
         if(p==0&&it.underline&&indicator<0)indicator=int(i);
     }
     if(indicator<0)return;
@@ -107,6 +108,8 @@ void begin(bool ordinary){
     try{
         if(!ordinary||testing||lifecyclePreview||firstRun||updateRequired||!config.value("onboardingSeen",false)||config.value("windowedWebView",false))return;
         load();if(!stored[0].valid||!stored[1].valid)return;
+        // 读回来的频道记录也要整条在顶栏下面（项的大小和位置在 load 里已经按收记录时的规矩查过）
+        if(!belowHeader(stored[0],stored[1])){log("startup: local navigation skipped (channel record reaches into the header)");return;}
         const auto theme=renderedTheme(),lang=language(),sig=signature();
         for(const auto& p:stored)if(p.ctx.theme!=theme||p.ctx.lang!=lang||p.ctx.sig!=sig){log("startup: local navigation skipped (settings changed since it was recorded)");return;}
         shown[0]=stored[0];shown[1]=stored[1];prepare();
@@ -182,16 +185,20 @@ void accept(const json& m,const std::wstring& uri){
     // 顶栏的记录只收顶栏层的，频道的只收正在显示首页的首页视图
     if(header){if(!chromeHost::view||webview!=chromeHost::view||uri.rfind(chromeHost::address,0)!=0)return;}
     else if(!homeTab||webview!=homeTab->view||!viewScopeActive||!homePage(uri))return;
+    static bool told[2]{};
+    auto rejected=[header]{if(!told[header?0:1]){told[header?0:1]=true;log(std::string("home layout rejected: ")+(header?"header":"channels"));}};
     Part p;
-    if(!part(m,header,p)){static bool told[2]{};if(!told[header?0:1]){told[header?0:1]=true;log(std::string("home layout rejected: ")+(header?"header":"channels"));}return;}
+    if(!part(m,header,p)){rejected();return;}
     // 量的时候窗口得是平常的样子：不在拖动、全屏、小窗、最小化、关闭途中，也没有手动缩放
     if(updateRequired||closePending||sizeMoving||!IsWindowVisible(windowHandle)||std::abs(manualZoom-1)>.001)return;
     Context c;if(!currentContext(c,true))return;
     // 量的是另一个窗口大小（消息在路上时窗口变了），或者主题、语言正在切换
     if(!within(p.w,c.w,3)||!within(p.h,c.h,3)||p.theme!=c.theme||p.lang!=c.lang)return;
-    p.ctx=c;
+    p.ctx=c;load();
+    // 频道记录伸进了顶栏那一条：和同样窗口下记的顶栏比，不收（窗口样子不同的顶栏没法比，启动时 begin 还会再查一次）
+    if(!header&&stored[0].valid&&fits(stored[0].ctx,c)&&!belowHeader(stored[0],p)){rejected();return;}
     arrived(header,p);
-    load();auto& slot=stored[header?0:1];
+    auto& slot=stored[header?0:1];
     if(slot.valid&&serialize(slot).dump()==serialize(p).dump())return;
     slot=std::move(p);saveSoon();
 }

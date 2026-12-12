@@ -98,6 +98,30 @@ int wmain(){
      auto j=c;j["items"].push_back(base["items"][1]);assert(!accepts(j,false));
      assert(!accepts(with(c,1,"k","close"),false));
      auto asChannels=base;asChannels["page"]="#161618";assert(!accepts(asChannels,false));}
+    // 频道项的大小和位置有上限（dpr 1.1）：宽不过窗口一半（960）、高不过 160×1.1=176，整项在顶部 460×1.1=506（差 2）以内。
+    // 盖满窗口的链接整条不收，同样大的顶栏项照收；彩色底也一样
+    {const auto c=channels();
+     const json cover{{"k","link"},{"x",0},{"y",0},{"w",1920},{"h",1047},{"t","x"},{"tx",20},{"ty",40},{"c","#fff"},{"fs",14},{"href","https://www.bilibili.com/"}};
+     auto j=c;j["items"].push_back(cover);assert(!accepts(j,false));
+     auto h=base;h["items"].push_back(cover);assert(accepts(h,true));
+     assert(accepts(with(c,2,"w",960),false));assert(!accepts(with(c,2,"w",961),false));
+     assert(accepts(with(c,2,"h",176),false));assert(!accepts(with(c,2,"h",177),false));
+     assert(accepts(with(c,2,"y",473),false));assert(!accepts(with(c,2,"y",474),false));
+     assert(!accepts(with(c,1,"w",961),false));assert(!accepts(with(c,1,"h",177),false));assert(!accepts(with(c,1,"y",500),false));
+     // 存盘的记录读回来走同一套校验
+     Part ok;assert(part(c,false,ok));ok.items[2].r.right=ok.items[2].r.left+961;ok.ctx={1920,1047,106,100,1100,"dark","zh-CN","0123456789abcdef"};
+     Part back;assert(!part(serialize(ok),false,back));}
+    // 频道记录整条在顶栏那一条（顶栏最低的一项，这里是 70）下面：框伸进去、或者框在下面字写进去（基线往上一个字号，14×1.1≈15）都不行；
+    // 贴边差 2 像素以内照常
+    {Part h;assert(part(base,true,h));assert(stripBottom(h)==70);
+     auto below=[&](const json& j){Part q;assert(part(j,false,q));return belowHeader(h,q);};
+     const auto c=channels();assert(below(c));
+     assert(below(with(c,2,"y",68)));assert(!below(with(c,2,"y",67)));
+     assert(!below(with(c,1,"y",0)));
+     assert(below(with(c,2,"ty",83)));assert(!below(with(c,2,"ty",82)));
+     // 大小合规、但横在顶栏上的伪造链接：整条不重放
+     auto j=c;j["items"].push_back(json{{"k","link"},{"x",0},{"y",0},{"w",900},{"h",70},{"t","x"},{"tx",20},{"ty",40},{"c","#fff"},{"fs",14},{"href","https://www.bilibili.com/"}});
+     assert(accepts(j,false));assert(!below(j));}
     // 存盘再读回来完全一样，比对算一致
     {Part a;assert(part(base,true,a));a.ctx={1920,1047,106,100,1100,"dark","zh-CN","0123456789abcdef"};const auto saved=serialize(a);
      Part b;assert(part(saved,true,b));assert(context(saved.at("ctx"),b.ctx));assert(serialize(b).dump()==saved.dump());assert(sameLayout(a,b));

@@ -130,6 +130,9 @@ test('home page records its channel buttons once, strips queries and leaves fore
     assert.ok(!JSON.stringify(m).includes('javascript')&&!JSON.stringify(m).includes('spm_id_from'));
     // 频道记录里只有链接和彩色底：原生端对频道只收这两种（窗口按钮、纯文字只属于顶栏）
     assert.ok(m.items.every(i=>i.k==='link'||i.k==='box'));
+    // 真实量出来的频道项都在原生收的大小和位置以内：宽不过窗口一半、高不过 channelTallest、整项在顶部 channelBand+channelTallest 以内
+    const [band,tallest]=layout.match(/constexpr double channelBand=(\d+),channelTallest=(\d+);/).slice(1).map(Number);
+    for(const i of m.items)assert.ok(i.w*2<=m.w&&i.h<=Math.round(tallest*m.dpr)&&i.y+i.h<=Math.round((band+tallest)*m.dpr)+2,JSON.stringify(i));
     // 大图标频道的彩色圆底紧跟在它的链接后面，圆角按百分比换算
     const icon=m.items.findIndex(i=>i.k==='box');assert.equal(m.items[icon-1].t,'动态');assert.deepEqual(m.items[icon],{k:'box',x:141,y:88,w:35,h:35,bg:'rgba(255,106,33,1)',rad:16});
     const anime=m.items.find(i=>i.t==='番剧');assert.deepEqual([anime.x,anime.y,anime.w,anime.h,anime.bg,anime.rad,anime.c],[308,96,85,35,'rgba(41,41,46,1)',6,'rgba(230,230,235,1)']);
@@ -186,6 +189,26 @@ test('native side validates the recording before it is stored or drawn',()=>{
   assert.match(itemCheck,/^bool item\(const json& j,const Part& p,bool header,Item& it\)\{/);
   assert.match(itemCheck,/it\.kind=Kind\(at-std::begin\(kindNames\)\);[\s\S]*if\(!header&&it\.kind!=Kind::link&&it\.kind!=Kind::box\)return false;/);
   assert.match(layout,/Item it;if\(!item\(entry,p,header,it\)\)return false;/);
+  // 频道项的大小和位置有上限：宽不过窗口一半、高不过 160 CSS 像素、整项在首页顶部 300+160 以内（300 和 measureHomeChannels 量的范围同一个数）。
+  // 不然伪造一条盖满窗口的频道链接，下次启动时网页出来之前点窗口里哪里（包括顶栏空白处）都会打开它。
+  assert.match(layout,/constexpr double channelBand=300,channelTallest=160;/);assert.match(enhance,/r\.top>=300\)continue;/);
+  const geometry=layout.slice(layout.indexOf('int x=0,y=0,w=0,h=0;'),layout.indexOf('it.r={x,y,x+w,y+h};'));
+  assert.match(geometry,/if\(!header&&\(w\*2>p\.w\|\|h>std::lround\(channelTallest\*p\.dpr\)\|\|y\+h>std::lround\(\(channelBand\+channelTallest\)\*p\.dpr\)\+2\)\)return false;/);
+  // 频道记录还要整条在顶栏那一条下面（框和字都算）：收记录时和同样窗口下的顶栏比，启动时读回来再比一次，对不上就不重放
+  assert.match(layout,/long stripBottom\(const Part& header\)\{long bottom=0;for\(const auto& it:header\.items\)bottom=std::max<long>\(bottom,it\.r\.bottom\);return bottom;\}/);
+  const below=layout.slice(layout.indexOf('bool belowHeader('),layout.indexOf('bool context('));
+  assert.match(below,/const long strip=stripBottom\(header\)-2;/);
+  assert.match(below,/if\(it\.r\.top<strip\)return false;\s*if\(!it\.text\.empty\(\)&&it\.ty-std::lround\(it\.size\*channels\.dpr\)<strip\)return false;/);
+  const accept=startup.slice(startup.indexOf('void accept('),startup.indexOf('// ---- 绘制 ----'));
+  assert.match(accept,/p\.ctx=c;load\(\);\s*\/\/[^\n]*\n\s*if\(!header&&stored\[0\]\.valid&&fits\(stored\[0\]\.ctx,c\)&&!belowHeader\(stored\[0\],p\)\)\{rejected\(\);return;\}\s*arrived\(header,p\);/);
+  const begin=startup.slice(startup.indexOf('void begin('),startup.indexOf('void hold('));
+  assert.match(begin,/load\(\);if\(!stored\[0\]\.valid\|\|!stored\[1\]\.valid\)return;\s*\/\/[^\n]*\n\s*if\(!belowHeader\(stored\[0\],stored\[1\]\)\)\{log\("[^"]*"\);return;\}/);
+  assert.ok(begin.indexOf('belowHeader(')<begin.indexOf('shown[0]=stored[0]'));
+  // 点击区域、拖动窗口和页面层的裁剪用的是同一个顶栏下沿；频道的点击区域连贴边的 2 像素也不伸进去
+  const prepare=startup.slice(startup.indexOf('void prepare('),startup.indexOf('void begin('));
+  assert.match(prepare,/headerBottom=int\(stripBottom\(shown\[0\]\)\);/);
+  assert.match(prepare,/RECT r=it\.r;if\(p==1\)r\.top=std::max<LONG>\(r\.top,headerBottom\);/);
+  assert.doesNotMatch(prepare,/hits\.push_back\(\{it\.r,/);
   // 设置名单和字体名单两边一致
   const nativePrefs=[...layout.match(/layoutPrefs\[\]\{([^}]*)\}/)[1].matchAll(/"([A-Za-z]+)"/g)].map(m=>m[1]),jsPrefs=JSON.parse(enhance.match(/const HOME_LAYOUT_PREFS=(\[[^\]]*\])/)[1].replace(/'/g,'"'));
   assert.deepEqual([...nativePrefs].sort(),[...jsPrefs].sort());

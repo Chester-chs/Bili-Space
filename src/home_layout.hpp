@@ -2,10 +2,14 @@
 // 启动时本地导航的记录格式和校验（home_start.hpp 用；不依赖窗口和网页视图，tests/home-layout-native.cpp 直接测它）。
 // 记录来自网页，B 站页面上的任何脚本都能伪造，一律按不可信输入处理：条数、文字长度和字符、颜色格式、字体、坐标范围、
 // 地址（只认 www/t.bilibili.com 的简单路径，不带参数，外加精选的固定地址）逐项校验，有一项不合格整条丢弃。
+// 频道记录来自首页，还要大小合理、落在首页顶部，并且整条在顶栏那一条下面（belowHeader），盖不住整个窗口，也盖不住顶栏。
 // 需要调用方先提供 json、wide()、utf8() 和 trusted()。
 namespace homeStart {
 constexpr int formatVersion=1;
 constexpr size_t maxItems=48;
+// 频道按钮的上限（CSS 像素，乘记录时的 dpr 换成物理像素）：measureHomeChannels 只量顶边在首页顶部 300 像素内的按钮，
+// 真实的按钮连大图标频道也不到 80 像素高。每项宽不过窗口一半、高不过 160，整项落在顶部 300+160 以内。
+constexpr double channelBand=300,channelTallest=160;
 const std::wstring homeUrl=L"https://www.bilibili.com/";
 // 允许的字体：页面里的字体名 → GDI 字体名。自带的抖音美好体在 GDI 里叫 DouyinSans，用到时只为本进程临时装上。
 constexpr const char* fontKeys[]{"BiliDouyin","Microsoft YaHei UI","Microsoft YaHei","Segoe UI"};
@@ -75,6 +79,8 @@ bool item(const json& j,const Part& p,bool header,Item& it){
     if(!header&&it.kind!=Kind::link&&it.kind!=Kind::box)return false;
     int x=0,y=0,w=0,h=0;
     if(!integer(j,"x",0,p.w,x)||!integer(j,"y",0,p.h,y)||!integer(j,"w",1,p.w,w)||!integer(j,"h",1,p.h,h)||x+w>p.w+2||y+h>p.h+2)return false;
+    // 频道项不能大得离谱、也不能在首页顶部以外：不然一条盖满窗口的伪造链接，下次启动时点窗口里哪里都会打开它
+    if(!header&&(w*2>p.w||h>std::lround(channelTallest*p.dpr)||y+h>std::lround((channelBand+channelTallest)*p.dpr)+2))return false;
     it.r={x,y,x+w,y+h};
     double v=0;
     if(j.contains("bg")&&!color(j.at("bg"),it.fill))return false;
@@ -115,6 +121,18 @@ bool part(const json& j,bool header,Part& p){
     // 顶栏总得有能点的导航
     if(header&&std::none_of(p.items.begin(),p.items.end(),[](const Item& it){return it.kind==Kind::link&&!it.href.empty();}))return false;
     p.valid=true;return true;
+}
+// 顶栏那一条的下沿：顶栏记录里最低的一项。本地导航在这一条上接住顶栏的点击、空白处拖动窗口，页面层先露出时也裁掉这一条。
+long stripBottom(const Part& header){long bottom=0;for(const auto& it:header.items)bottom=std::max<long>(bottom,it.r.bottom);return bottom;}
+// 频道记录整条在顶栏那一条下面：每一项的框和字（基线往上一个字号）都不伸进去，差 2 像素以内算贴着。顶栏记录只来自顶栏层，
+// 频道记录首页上的脚本也能伪造：伸进顶栏的频道项会画在本地顶栏上面，还会抢走顶栏空白处的拖动。
+bool belowHeader(const Part& header,const Part& channels){
+    const long strip=stripBottom(header)-2;
+    for(const auto& it:channels.items){
+        if(it.r.top<strip)return false;
+        if(!it.text.empty()&&it.ty-std::lround(it.size*channels.dpr)<strip)return false;
+    }
+    return true;
 }
 bool context(const json& j,Context& c){
     if(!j.is_object())return false;
