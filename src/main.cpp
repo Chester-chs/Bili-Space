@@ -1219,6 +1219,7 @@ void noteFirstHomeNavigation(ICoreWebView2* view){
     CoTaskMemFree(source);
     if(browserPage){completed=true;markCrashMilestone("first home navigation completed");}
 }
+#include "home_start.hpp"
 void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Environment* env){
             if(homeTab&&homeTab->view==view)watchWebViewProcessFailure(view,"home");
             {EventRegistrationToken zoomToken;
@@ -1242,7 +1243,7 @@ void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Enviro
             ICoreWebView2_2* view2{};
             if(SUCCEEDED(view->QueryInterface(__uuidof(ICoreWebView2_2),reinterpret_cast<void**>(&view2)))){
                 EventRegistrationToken domLoadedToken{};
-                auto domLoaded=callback<ICoreWebView2DOMContentLoadedEventHandler,ICoreWebView2*,ICoreWebView2DOMContentLoadedEventArgs*>([](ICoreWebView2* sender,auto){syncTabMemoryPressure(tabForView(sender));return S_OK;});
+                auto domLoaded=callback<ICoreWebView2DOMContentLoadedEventHandler,ICoreWebView2*,ICoreWebView2DOMContentLoadedEventArgs*>([](ICoreWebView2* sender,auto){if(homeStart::requested&&homeTab&&homeTab->view==sender)homeStart::dismiss();syncTabMemoryPressure(tabForView(sender));return S_OK;});
                 view2->add_DOMContentLoaded(domLoaded,&domLoadedToken);
                 domLoaded->Release();view2->Release();
             }
@@ -1288,6 +1289,11 @@ void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Enviro
 
 LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     if(windowsMediaMessage(msg,wp,lp))return 0;
+    if(homeStart::showing){
+        if(msg==WM_PAINT){homeStart::paint(hwnd);return 0;}
+        if(msg==WM_TIMER&&wp==homeStart::timeout){homeStart::dismiss();return 0;}
+        if(msg==WM_LBUTTONDOWN&&homeStart::click({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)}))return 0;
+    }
     // Visual hosting has no WebView child window, so pointer input and the cursor are forwarded to the visible view.
 #ifndef BILI_LEGACY_WIN7
     // 触摸和触控笔交给网页；鼠标的指针消息不处理，照旧走下面的鼠标消息
@@ -1492,6 +1498,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
     windowsMediaInit(windowHandle,[](const std::string& command){execute("window.BiliSpace?.mediaCommand("+json(command).dump()+")");});
     log("startup: media initialized");
     markCrashMilestone("create browser environment");
+    homeStart::begin(resumeUrl.empty());
     ShowWindow(windowHandle,restoreWindow()?SW_SHOWMAXIMIZED:SW_SHOW);UpdateWindow(windowHandle);
     auto dll=LoadLibraryW((root/L"WebView2Loader.dll").c_str());
     using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
@@ -1510,11 +1517,15 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
             markCrashMilestone("wire home view");
             controller=c;controller->AddRef();setSurface(config.value("theme",std::string("dark"))!="light");controller->get_CoreWebView2(&webview);fit();applyZoom();PostMessageW(windowHandle,restoreWebFocusMessage,0,0);
             homeTab=new Tab;homeTab->controller=controller;homeTab->view=webview;homeTab->used=++tabClock;tabs.push_back(homeTab);activeTab=homeTab;
-            wireView(controller,webview,env);chromeHost::create(env);EventRegistrationToken token;
-            auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([resumeUrl](HRESULT hr,LPCWSTR id){if(testing)log("startup: injection registered");if(SUCCEEDED(hr)){injectionId=id;if(!testing)account50::restoreIfSignedOut();SetTimer(windowHandle,7790,10*60*1000,nullptr);if(loadRequiredUpdate()){markCrashMilestone("show required update");showRequiredUpdate();return S_OK;}std::wstring target=testing?L"https://bili-space.local/fixture.html":L"https://www.bilibili.com/";if(!testing&&trusted(resumeUrl))target=resumeUrl;markCrashMilestone("home navigation requested");log("initial navigate: "+utf8(target));scheduleSpare(8000);if(testing&&!lifecyclePreview)webview->Navigate(target.c_str());else{startupTarget=target;auto splash=read(root/L"assets/startup.html");if(config.value("theme",std::string("dark"))!="system")splash+=config.value("theme",std::string("dark"))=="light"?"<style>body{background:#fafafa}p{color:#202024}</style>":"<style>body{background:#161618}p{color:#eeeef0}</style>";webview->NavigateToString(wide(splash).c_str());SetTimer(windowHandle,73,2500,nullptr);}if(!testing)AddClipboardFormatListener(windowHandle);}else{log("initial injection failed");DestroyWindow(windowHandle);}return S_OK;});
+            wireView(controller,webview,env);EventRegistrationToken token;
+            auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([resumeUrl](HRESULT hr,LPCWSTR id){if(testing)log("startup: injection registered");if(SUCCEEDED(hr)){injectionId=id;if(!testing)account50::restoreIfSignedOut();SetTimer(windowHandle,7790,10*60*1000,nullptr);if(loadRequiredUpdate()){homeStart::dismiss();markCrashMilestone("show required update");showRequiredUpdate();return S_OK;}std::wstring target=testing?L"https://bili-space.local/fixture.html":L"https://www.bilibili.com/";if(!testing&&trusted(resumeUrl))target=resumeUrl;markCrashMilestone("home navigation requested");log("initial navigate: "+utf8(target));scheduleSpare(8000);if(homeStart::showing){
+                homeStart::requested=true;
+                if(!homeStart::queued.empty())target=homeStart::queued;
+                webview->Navigate(target.c_str());
+            }else if(testing&&!lifecyclePreview)webview->Navigate(target.c_str());else{startupTarget=target;auto splash=read(root/L"assets/startup.html");if(config.value("theme",std::string("dark"))!="system")splash+=config.value("theme",std::string("dark"))=="light"?"<style>body{background:#fafafa}p{color:#202024}</style>":"<style>body{background:#161618}p{color:#eeeef0}</style>";webview->NavigateToString(wide(splash).c_str());SetTimer(windowHandle,73,2500,nullptr);}if(!testing)AddClipboardFormatListener(windowHandle);}else{log("initial injection failed");DestroyWindow(windowHandle);}return S_OK;});
             markCrashMilestone("register home injection");
             {const auto built=script();if(testing)log("startup: injection built ("+std::to_string(built.size()/1024)+" KB)");webview->AddScriptToExecuteOnDocumentCreated(wide(built).c_str(),injected);}injected->Release();return S_OK;
-        });comp::createController(env,h);h->Release();return S_OK;
+        });comp::createController(env,h);h->Release();chromeHost::create(env);return S_OK;
     });
     std::wstring fixedBrowser;
 #ifdef BILI_LEGACY_WIN7
