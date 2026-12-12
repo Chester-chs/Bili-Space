@@ -237,21 +237,26 @@ function videoLinkCopied(ok,url){
 }
 // B 站的视频页先由服务器渲染好，它的脚本随后才接管（Vue hydration），接管时自己摘掉 data-server-rendered。
 // 在那之前往里面插东西，它会发现对不上，把整块连同已经在播的播放器拆掉重做：闪一下画面和声音就黑了，有时再也起不来。
+// 拆开简介里的文本节点（把网址变成链接）也算对不上，同样要等它接管之后再做。
 let pageAppTimer=0;
 function pageAppPending(host){
   if(!host?.closest?.('[data-server-rendered]'))return false;
   // 它的脚本没加载成功时不会接管，别让我们的按钮一直不出现
   if(document.readyState==='complete'&&performance.now()>20000)return false;
-  clearTimeout(pageAppTimer);pageAppTimer=setTimeout(()=>{mountVideoHome();syncVideoCommentsTabs();},80);return true;
+  clearTimeout(pageAppTimer);pageAppTimer=setTimeout(()=>{mountVideoHome();linkifyDescriptions();syncVideoCommentsTabs();},80);return true;
 }
 // 内置视频下载只有 Windows 有；别的平台同一个按钮叫「字幕」，点开只有字幕
 const SUBTITLE_ONLY=NATIVE_PLATFORM!=='windows',downloadLabel=SUBTITLE_ONLY?'字幕':'下载',downloadShown=()=>SUBTITLE_ONLY||!!PREFS.downloader;
 function mountVideoHome(){
   const bar=$('#bili-space-video-bar');
+  if(pageKind()!=='video'||bar)delete document.documentElement.dataset.bsVideoBarWait;
   if(pageKind()!=='video'){if(bar)bar.hidden=true;return;}
   if(bar){bar.hidden=false;const download=$('#bili-space-video-download',bar),progress=$('#bili-space-download-progress',bar);if(download)download.hidden=!downloadShown();if(progress)progress.hidden=!downloadShown()||!progress.textContent;const cancel=$('#bili-space-download-cancel',bar);if(cancel)cancel.hidden=!PREFS.downloader||download?.dataset.state!=='busy'||cancel.dataset.started!=='true';return;}
   const host=$('.left-container')||$('.video-info-container')||$('#viewbox_report')||$('.video-container-v1,.video-container-v2');
-  if(!host||pageAppPending(host))return;
+  if(!host)return;
+  // 等它接管期间先留出顶栏的位置，插入顶栏时播放器不会往下跳
+  if(pageAppPending(host)){if(host.matches('.left-container'))document.documentElement.dataset.bsVideoBarWait='true';return;}
+  delete document.documentElement.dataset.bsVideoBarWait;
   const row=document.createElement('div');row.id='bili-space-video-bar';row.className='bs-video-bar';
   row.innerHTML=`<a id="bili-space-video-home" class="bs-video-home" href="https://www.bilibili.com/" aria-label="返回 B站首页">${ICON_TV}<span>首页</span></a><button type="button" id="bili-space-video-download" class="bs-video-download" aria-label="${SUBTITLE_ONLY?'保存这个视频的字幕':'用下载器保存这个视频'}" title="${SUBTITLE_ONLY?'把字幕存成 SRT 或 TXT':'使用内置下载器保存视频'}"${downloadShown()?'':' hidden'}>${ICON_DOWNLOAD}<span>${downloadLabel}</span></button><span id="bili-space-download-progress" class="bs-download-progress" role="status" aria-live="off" hidden></span><button type="button" id="bili-space-download-cancel" class="bs-video-download" hidden>取消</button>`;
   host.prepend(row);
@@ -1715,6 +1720,7 @@ function cleanDescriptionUrl(raw){
 }
 function linkifyDescriptions(){
   const roots=$$('.basic-desc-info,.video-desc .desc-info-text,.video-desc-container .desc-info-text,#v_desc .info');
+  if(roots.some(root=>pageAppPending(root)))return;
   for(const root of roots){
     // A sticker splitting a hostname is removed only when the following text completes a domain.
     for(const img of $$('img',root)){
@@ -2297,6 +2303,7 @@ html[data-bs-page=messages][data-bs-theme=dark] :is(.message-bg,.message-bgc,#sk
 html[data-bs-page=messages][data-bs-theme=dark] :is(#app,#message-pc-app,.message-main){background:#161618!important;color:var(--text1)!important}
 html[data-bs-page=messages][data-bs-theme=dark] .message-aside{background:#202023!important;color:var(--text1)!important}
 html[data-bs-page=messages][data-bs-theme=dark] :is(.message-header,.message-box-shadow){background:var(--bg2)!important;color:var(--text1)!important;box-shadow:none!important;border-color:var(--line_regular)!important}
+html[data-bs-video-bar-wait=true] .left-container::before{content:'';display:block;flex:none;height:30px;margin:0 0 2px}html[data-bs-video-bar-wait=true] .left-container>:first-child{margin-top:0!important;padding-top:0!important}
 .bs-video-bar{max-width:100%;flex-wrap:wrap;display:flex!important;align-items:center;gap:8px;width:fit-content;margin:0 0 10px;align-self:flex-start}.bs-video-bar{margin:0 0 2px!important}.bs-video-bar+*{margin-top:0!important;padding-top:0!important}/* Edges come from a soft shadow, not an outline. */.bs-video-home,.bs-video-download{border-color:transparent!important;background:var(--bg1,#fff)!important;box-shadow:0 1px 2px rgba(0,0,0,.06),0 3px 10px rgba(0,0,0,.08);transition:color 160ms cubic-bezier(.2,.8,.2,1),box-shadow 160ms cubic-bezier(.2,.8,.2,1),transform 160ms cubic-bezier(.32,.72,0,1)}html[data-bs-theme=dark] :is(.bs-video-home,.bs-video-download){background:#25252a!important;box-shadow:0 1px 2px rgba(0,0,0,.3),0 4px 14px rgba(0,0,0,.32)}.bs-video-home:hover,.bs-video-download:hover{border-color:transparent!important;box-shadow:0 2px 4px rgba(0,0,0,.1),0 6px 18px rgba(0,0,0,.14)}.bs-video-home:active{transform:scale(.97)}.bs-video-download:is([data-state=blocked],[data-state=busy],[data-state=done]){border-color:transparent!important}
 .bs-download-progress{font-size:12px;line-height:20px;color:var(--text2,#67676e);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0}.bs-download-progress[hidden]{display:none!important}
 .bs-video-home,.bs-video-download{display:inline-flex!important;align-items:center;gap:6px;width:fit-content;padding:4px 9px;border:1px solid var(--line_regular,#dedee3);border-radius:7px;color:var(--text2,#67676e)!important;font-size:12px;line-height:20px;text-decoration:none!important;background:var(--bg2,#f1f1f3);font-family:inherit;cursor:pointer;appearance:none;transition:color 160ms cubic-bezier(.2,.8,.2,1),border-color 160ms cubic-bezier(.2,.8,.2,1),opacity 160ms cubic-bezier(.2,.8,.2,1)}

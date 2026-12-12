@@ -48,3 +48,12 @@ test('unrelated hosts, credentials and non-standard ports are not eligible',()=>
     assert.equal(prime({replace(root,track){root.__playinfo__.data.dash={video:[track(url)]}}}).calls.length,0);
   }
 });
+test('description links and the video bar wait for the page app, and the bar keeps its room meanwhile',()=>{
+  const js=fs.readFileSync('assets/enhance.js','utf8');
+  const linkify=js.slice(js.indexOf('function linkifyDescriptions(){'),js.indexOf('function linkifyDescriptions(){')+400);
+  assert.match(linkify,/if\(roots\.some\(root=>pageAppPending\(root\)\)\)return;/);
+  assert.match(js,/pageAppTimer=setTimeout\(\(\)=>\{mountVideoHome\(\);linkifyDescriptions\(\);syncVideoCommentsTabs\(\);\},80\)/);
+  assert.match(js,/if\(pageAppPending\(host\)\)\{if\(host\.matches\('\.left-container'\)\)document\.documentElement\.dataset\.bsVideoBarWait='true';return;\}/);
+  assert.match(js,/html\[data-bs-video-bar-wait=true\] \.left-container::before\{content:'';display:block;flex:none;height:30px/);
+  assert.doesNotMatch(js,/siteMarkupSettled/);
+});
