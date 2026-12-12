@@ -631,6 +631,8 @@ function filterHomeCards(cards){
 function watchWatched(){
   if(!PAGE_VIEW)return;
   setInterval(()=>{if(pageKind()!=='video'||document.hidden)return;const v=playbackVideo(),id=location.pathname.match(/\/video\/(BV\w{10})/)?.[1];if(id&&v&&!v.paused)markIfWatched(id,v);},5000);
+  // 别的视图（比如视频标签）把看过、不想看写进同一个 localStorage 时，首页会收到 storage 事件。追加卡片时只看新卡片，所以这时整页重跑一次
+  window.addEventListener('storage',e=>{if((e.key===null||e.key==='bs-watched'||e.key==='bs-feed-hidden')&&homeFeedActive())scheduleScan();});
 }
 function markIfWatched(id,v){if(typeof feedFilter!=='undefined'&&Number.isFinite(v.duration)&&v.currentTime>=Math.min(60,v.duration*.5))feedFilter.markWatched([id]);}
 async function importWatched(){

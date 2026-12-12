@@ -111,3 +111,24 @@ test('a card appended while uploader fans are being looked up is checked once th
   await until(() => added.dataset.bsFiltered === 'fans', 'the appended card to be filtered');
   assert.equal(first.dataset.bsFiltered, 'fans');
 });
+
+test('a video marked watched by another view updates earlier cards before the next append', async t => {
+  const video = (bvid, uid) => card(uid).replace('BV1234567890', bvid);
+  const a = app({config:{hideAds:true, experimentalControlsV1:true, feedHideWatched:true},
+    html:`<body><div id="i_cecream"><main class="bili-feed4-layout"><div class="feed2">
+      <div class="feed-list">${video('BV1111111111', 101)}${video('BV2222222222', 102)}</div>
+    </div></main></div></body>`});
+  t.after(a.close);
+  await settle();
+  const w = a.w, list = w.document.querySelector('.feed-list'), [watched, other] = list.children;
+  assert.equal(watched.dataset.bsFiltered, undefined);
+  // A video view shares this localStorage; the browser tells the home view with a storage event.
+  w.localStorage.setItem('bs-watched', JSON.stringify({BV1111111111: Math.floor(Date.now() / 1000)}));
+  w.dispatchEvent(new w.StorageEvent('storage', {key:'bs-watched', storageArea:w.localStorage}));
+  list.insertAdjacentHTML('beforeend', video('BV3333333333', 103));
+  await settle();
+  assert.equal(watched.dataset.bsFiltered, 'watched');
+  assert.equal(watched.dataset.bsSeen, 'true');
+  assert.equal(other.dataset.bsFiltered, undefined);
+  assert.equal(list.lastElementChild.dataset.bsFeed, 'card');
+});
