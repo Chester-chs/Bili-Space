@@ -181,7 +181,13 @@ bool finishPrewarmNavigation(Tab* t,UINT64 id,bool success,int httpStatus,const 
 // 预加载失败时也保留原来的 45 秒回收期限，避免在 WebView 回调里销毁视图。
 void dropPrewarm(){if(!spareTab)return;dropSpare();scheduleSpare(4000);if(testing)log("spare prewarm dropped");}
 void prewarmVideo(const std::wstring& uri){
-    if(memoryPressure||uri.size()>4096||!trusted(uri)||!spareTab||!spareTab->warm||!spareTab->view)return;auto key=videoTabKey(uri);if(key.empty()||spareTab->prewarmKey==key)return;
+    if(memoryPressure||uri.size()>4096||!trusted(uri)||!spareTab||!spareTab->warm||!spareTab->view)return;auto key=videoTabKey(uri);if(key.empty())return;
+    if(spareTab->prewarmKey==key){
+        // 首页重新载入后不知道备用页的状态，再次悬停时直接告诉它；这次悬停也重新计 45 秒。
+        notifyPrewarm(key,spareTab->prewarmReady?"ready":"loading");
+        SetTimer(windowHandle,prewarmDropTimer,45000,nullptr);
+        return;
+    }
     for(auto t:videoTabs())if(t->key==key)return;
     auto target=uri.substr(0,uri.find(L'#'))+L"#bs-prewarm";
     if(target.size()>4096)return;

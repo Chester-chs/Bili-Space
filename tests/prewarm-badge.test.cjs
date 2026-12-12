@@ -79,3 +79,25 @@ test('a recycled or removed card cannot send its previous video URL',t=>{
   dwell();
   assert.deepEqual(requests(),[]);
 });
+
+// The Windows host side is checked by tests/native_prewarm_probe.cpp; these pin the wiring around its helpers.
+const fs=require('node:fs'),path=require('node:path');
+const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8').replace(/\r\n/g,'\n');
+function cppBody(text,signature){
+  const start=text.indexOf(signature);
+  assert.notEqual(start,-1,signature);
+  for(let i=text.indexOf('{',start),depth=0;i<text.length;i++){
+    if(text[i]==='{')depth++;
+    else if(text[i]==='}'&&--depth===0)return text.slice(start,i+1);
+  }
+  throw new Error('unterminated '+signature);
+}
+
+test('a home page reloaded while the spare holds a video learns its state on the next hover',()=>{
+  const fn=cppBody(read('src/tabs55.hpp'),'void prewarmVideo(');
+  const same=fn.match(/if\(spareTab->prewarmKey==key\)\{([\s\S]*?)\n\s*return;\s*\}/);
+  assert.ok(same,'a request for the video being warmed is answered, not dropped');
+  assert.match(same[1],/notifyPrewarm\(key,spareTab->prewarmReady\?"ready":"loading"\)/);
+  assert.match(same[1],/SetTimer\(windowHandle,prewarmDropTimer,45000,nullptr\)/);
+  assert.ok(fn.indexOf(same[0])<fn.indexOf('clearPrewarm(spareTab)'),'answering must not reset the spare');
+});
