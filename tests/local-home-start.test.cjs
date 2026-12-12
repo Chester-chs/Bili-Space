@@ -166,6 +166,12 @@ test('native side validates the recording before it is stored or drawn',()=>{
   assert.match(layout,/out\.empty\(\)\|\|out\.size\(\)>16/);assert.match(layout,/c<0x20\|\|\(c>=0x7f&&c<=0x9f\)/);assert.match(layout,/c>=0x202a&&c<=0x202e/);
   assert.match(layout,/constexpr size_t maxItems=48;/);assert.match(layout,/list->size\(\)>maxItems/);
   assert.match(layout,/x\+w>p\.w\+2\|\|y\+h>p\.h\+2/);assert.match(layout,/number\(j,"fs",8,40,v\)/);
+  // 每一项按它属于哪条记录查类别：频道只收链接和彩色底（measureHomeChannels 只发这两种），窗口按钮、纯文字只属于顶栏。
+  // 不然首页上的脚本伪造一条盖满窗口的「关闭」频道项，下次启动时 prepare 会把它变成整窗的关闭点击区域。
+  const itemCheck=layout.slice(layout.indexOf('bool item('),layout.indexOf('int x=0,y=0,w=0,h=0;'));
+  assert.match(itemCheck,/^bool item\(const json& j,const Part& p,bool header,Item& it\)\{/);
+  assert.match(itemCheck,/it\.kind=Kind\(at-std::begin\(kindNames\)\);[\s\S]*if\(!header&&it\.kind!=Kind::link&&it\.kind!=Kind::box\)return false;/);
+  assert.match(layout,/Item it;if\(!item\(entry,p,header,it\)\)return false;/);
   // 设置名单和字体名单两边一致
   const nativePrefs=[...layout.match(/layoutPrefs\[\]\{([^}]*)\}/)[1].matchAll(/"([A-Za-z]+)"/g)].map(m=>m[1]),jsPrefs=JSON.parse(enhance.match(/const HOME_LAYOUT_PREFS=(\[[^\]]*\])/)[1].replace(/'/g,'"'));
   assert.deepEqual([...nativePrefs].sort(),[...jsPrefs].sort());
@@ -242,7 +248,18 @@ test('clicks on the local navigation are queued once and never reach the hidden 
   assert.match(main,/if\(homeStart::mouse\(hwnd,msg,wp,lp\)\)return 0;/);
   assert.ok(main.indexOf('homeStart::mouse(hwnd,msg,wp,lp)')<main.indexOf('comp::forwardMouse(hwnd,msg,wp,lp)'));
   assert.match(main,/homeStart::pointer\(hwnd,wp\)\)return DefWindowProcW\(hwnd,msg,wp,lp\);/);
-  assert.match(startup,/if\(headerLive&&overHeaderView\(p\)\)return false;\s*if\(!headerLive&&p\.y<headerBottom\)return true;\s*return !contentLive;/);
+  // 顶栏层还看不见（不透明度 0）时，顶栏那一条和它报告过的区域（左下角悬浮按钮、提示、弹窗）都归本地：页面层先交接以后，
+  // 那里的点击不能转给看不见的顶栏（点到看不见的按钮、关掉看不见的公告）
+  assert.match(startup,/if\(headerLive&&overHeaderView\(p\)\)return false;\s*if\(!headerLive&&\(p\.y<headerBottom\|\|overHeaderView\(p\)\)\)return true;\s*return !contentLive;/);
+  // overHeaderView 和转发点击的 comp::targetAt 判断的是同一件事：顶栏看得见时的弹窗或报告过的区域
+  assert.match(startup,/bool overHeaderView\(POINT p\)\{\s*if\(!comp::chromeVisible\)return false;\s*if\(comp::chromeModal\)return true;\s*for\(const auto& r:comp::chromeRects\)if\(PtInRect\(&r,p\)\)return true;/);
+  assert.match(composition,/if\(chromeController&&chromeVisible\)\{if\(chromeModal\)return chromeController;for\(auto& r:chromeRects\)if\(PtInRect\(&r,client\)\)return chromeController;\}/);
+  // 顶栏层还没显示就弹了窗（远程公告、更新提示）：量出来的顶栏不会再和记录一致，收到 chrome-layout 就马上显示它
+  const chrome=fs.readFileSync('src/chrome56.hpp','utf8');
+  assert.match(chrome,/if\(type=="chrome-layout"\)\{\s*comp::chromeModal=m\.value\("modal",false\);[^\n]*\n[^\n]*comp::chromeRects\.push_back[^\n]*\n\s*homeStart::headerLayout\(\);[^\n]*\n\s*return;/);
+  assert.match(startup,/void headerLayout\(\)\{if\(showing&&!headerLive&&comp::chromeModal\)revealHeader\("modal"\);\}/);
+  assert.match(main,/namespace homeStart\{[^}\n]*void headerLayout\(\);\}/);
+  assert.ok(main.indexOf('namespace homeStart{')<main.indexOf('#include "chrome56.hpp"'));
 });
 
 test('GDI resources, private font and GDI+ are released when the local navigation ends',()=>{

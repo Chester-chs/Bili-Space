@@ -590,7 +590,7 @@ bool trusted(const std::wstring& uri){
 #include "auth_popup50.hpp"
 bool chromeHostEnabled();bool chromeOpenSettings(const std::string& call);void chromePush(const std::wstring& target=L"");void chromePlace();void chromeZoom(double z);void chromeExecute(const wchar_t* js);void chromeShow(bool on);void chromeAcceptConfig();void chromeClose();
 // 启动时的本地导航（home_start.hpp）：顶栏层和首页量出来的导航布局
-namespace homeStart{void accept(const json& m,const std::wstring& uri);}
+namespace homeStart{void accept(const json& m,const std::wstring& uri);void headerLayout();}
 // The page script is rebuilt for every view (home, header, each video); its asset files are read from disk once.
 const std::string& assetText(const std::wstring& relative){static std::map<std::wstring,std::string> cache;auto it=cache.find(relative);if(it==cache.end())it=cache.emplace(relative,read(root/relative)).first;return it->second;}
 // A secret for this run, put only into the client's own injected script (page scripts cannot read it). Plugin

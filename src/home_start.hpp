@@ -138,6 +138,9 @@ void revealContent(const char* why){
     if(!held&&headerLive)finish(why);
 }
 void revealAll(const char* why){revealHeader(why);revealContent(why);if(!held)finish(why);}
+// 顶栏层报告了新的点击区域（chrome-layout）。它还看不见就打开了弹窗（远程公告、更新提示等）时，量出来的顶栏永远对不上记录，
+// 弹窗又要接住整个窗口的点击：马上显示顶栏层，不等 1.2 秒或总超时。
+void headerLayout(){if(showing&&!headerLive&&comp::chromeModal)revealHeader("modal");}
 // 淡入结束：去掉合成效果；顶栏层已经接手时本地不再画顶栏上的东西，免得透明顶栏下面叠两份
 void fadeFinished(){
     KillTimer(windowHandle,fadeDone);
@@ -341,11 +344,12 @@ bool overHeaderView(POINT p){
     for(const auto& r:comp::chromeRects)if(PtInRect(&r,p))return true;
     return false;
 }
-// 这一点现在归本地导航（还是已经交给网页的那一层）
+// 这一点现在归本地导航（还是已经交给网页的那一层）。顶栏层还看不见时，它报告过的区域（左下角的悬浮按钮、提示、弹窗）
+// 也归本地：页面层先交接以后，点在那里的会被转给不透明度还是 0 的顶栏，点到看不见的按钮或关掉看不见的公告。
 bool local(POINT p){
     if(!showing)return false;
     if(headerLive&&overHeaderView(p))return false;
-    if(!headerLive&&p.y<headerBottom)return true;
+    if(!headerLive&&(p.y<headerBottom||overHeaderView(p)))return true;
     return !contentLive;
 }
 const Hit* hitAt(POINT p){
