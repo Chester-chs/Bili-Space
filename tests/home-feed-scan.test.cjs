@@ -177,8 +177,15 @@ test('B站 adding spm_id_from to a clicked card link does not rescan the feed, a
 });
 
 test('only link attributes are observed with their old values', () => {
-  // Old values of class or style would be copied on every player and danmaku style change.
+  // Old values of class or style would be copied on every player and danmaku style change,
+  // and old danmaku text on every characterData change.
   const source = fs.readFileSync('assets/enhance.js', 'utf8');
-  const filters = [...source.matchAll(/attributeOldValue:true[^}]*?attributeFilter:\[([^\]]*)\]/g)].map(m => m[1]);
-  assert.deepEqual(filters, ["'href','data-target-url'"]);
+  // Every options object that asks for an old value, wherever the key sits in it.
+  const options = [...source.matchAll(/\b(?:attributeOldValue|characterDataOldValue)\b/g)].map(m =>
+    source.slice(source.lastIndexOf('{', m.index), source.indexOf('}', m.index) + 1).replace(/\s/g, ''));
+  assert.ok(options.length, 'the link observer asks for old values');
+  for (const object of options) {
+    assert.doesNotMatch(object, /characterDataOldValue/);
+    assert.equal(object.match(/[{,]attributeFilter:\[([^\]]*)\]/)?.[1], "'href','data-target-url'", object);
+  }
 });
