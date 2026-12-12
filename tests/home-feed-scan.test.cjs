@@ -5,10 +5,12 @@ const {app} = require('./ui-harness.cjs');
 const settle = () => new Promise(resolve => setTimeout(resolve, 260));
 const card = (id, content = '') => `<article class="feed-card" id="${id}"><div class="bili-feed-card"><div class="bili-video-card"><a href="/video/BV1234567890/">视频</a>${content}</div></div></article>`;
 
-async function homepage(t, config = {}) {
-  const a = app({config: {experimentalControlsV1:true, ...config}, html: `<body><main class="bili-feed4-layout"><div class="feed2">
+const feedBody = `<body><main class="bili-feed4-layout"><div class="feed2">
     <div class="feed-list">${card('old')}${card('promo','<span data-ad-label>广告</span>')}</div>
-    <div class="load-more-anchor"></div></div></main></body>`});
+    <div class="load-more-anchor"></div></div></main></body>`;
+
+async function homepage(t, config = {}, html = feedBody) {
+  const a = app({config: {experimentalControlsV1:true, ...config}, html});
   t.after(a.close);
   await settle();
   const w = a.w, d = w.document;
@@ -123,4 +125,52 @@ test('an older skeleton expires during appends and can recover when its image ar
   skeleton.querySelector('img').src = '/cover.jpg';
   await settle();
   assert.equal(skeleton.dataset.bsStuck, undefined);
+});
+
+// B站 的轮播图（laputa-home 的 SwiperArea）和卡片放在同一个格子里，被标成广告后仍挂着，每 5 秒自动换一张。
+const carouselBody = `<body><main class="bili-feed4-layout"><div class="recommended-container_floor-aside"><div class="container is-version8">
+  <div class="recommended-swipe"><div class="carousel"><div class="carousel-container">
+    <div class="carousel-footer"><div class="carousel-footer-mask" style="background-color:rgb(1, 2, 3)"></div>
+      <div class="carousel-footer-text"><div class="carousel-footer-title"><a href="https://www.bilibili.com/blackboard/one.html" target="_blank"><span>第一张</span></a></div></div>
+      <div class="carousel-dots"><ul class="carousel-dots-list"><li class="carousel-dots-dot is-active"></li><li class="carousel-dots-dot"></li></ul></div>
+    </div></div></div></div>
+  <div class="feed-card" id="old"><div class="bili-video-card"><a href="//www.bilibili.com/video/BV1234567890/">视频</a></div></div>
+</div></div></main></body>`;
+
+for (const hideAds of [true, false]) {
+  test(`the carousel rotating does not rescan the home feed (hideAds=${hideAds})`, async t => {
+    const {d, oldReads} = await homepage(t, {hideAds}, carouselBody);
+    const swipe = d.querySelector('.recommended-swipe');
+    assert.equal(swipe.dataset.bsAd, 'true');
+    const title = swipe.querySelector('.carousel-footer-title'), [first, second] = swipe.querySelectorAll('.carousel-dots-dot');
+    for (let slide = 2; slide <= 3; slide++) {
+      title.querySelector('a').setAttribute('href', `https://www.bilibili.com/blackboard/${slide}.html`);
+      title.querySelector('span').textContent = `第${slide}张`;
+      first.classList.toggle('is-active');
+      second.classList.toggle('is-active');
+      swipe.querySelector('.carousel-footer-mask').style.backgroundColor = `rgb(${slide}, 2, 3)`;
+      // Slides with a tag render one more node in the footer title.
+      if (slide === 2) title.insertAdjacentHTML('afterbegin', '<div class="carousel-footer-tag"><div>活动</div></div>');
+      else title.querySelector('.carousel-footer-tag').remove();
+      await settle();
+    }
+    assert.equal(oldReads(), 0);
+    assert.equal(swipe.dataset.bsAd, 'true');
+    assert.equal(d.getElementById('old').dataset.bsFeed, 'card');
+  });
+}
+
+test('B站 adding spm_id_from to a clicked card link does not rescan the feed, a new target does', async t => {
+  const {d, oldReads} = await homepage(t, {}, carouselBody);
+  const old = d.getElementById('old'), link = old.querySelector('a');
+  // What B站's click and contextmenu handler on document.body writes the first time.
+  link.setAttribute('href', 'https://www.bilibili.com/video/BV1234567890/?spm_id_from=333.1007.tianma.1-1-1.click');
+  await settle();
+  assert.equal(oldReads(), 0);
+  link.setAttribute('href', 'https://www.bilibili.com/video/BV0987654321/?spm_id_from=333.1007.tianma.1-1-1.click');
+  await settle();
+  assert.ok(oldReads() > 0);
+  link.setAttribute('href', 'https://cm.bilibili.com/cm/api/fees/pc/sync/v2?spm_id_from=333.1007.tianma.1-1-1.click');
+  await settle();
+  assert.equal(old.dataset.bsAd, 'true');
 });

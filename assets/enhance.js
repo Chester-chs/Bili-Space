@@ -1859,6 +1859,13 @@ function appendedHomeCards(records){
   }
   return cards.length?cards:null;
 }
+// The same target without spm_id_from. B站 also turns a protocol-relative link into an https one.
+function withoutSpm(href){
+  if(href==null)return null;
+  let url;try{url=new URL(href,location.href);}catch{return href;}
+  const query=url.search.slice(1).split('&').filter(part=>part&&!/^spm_id_from(=|$)/.test(part)).join('&');
+  return url.origin+url.pathname+(query?'?'+query:'')+url.hash;
+}
 let queuedFeedCards=null;
 function scheduleScan(cards=null){
   // A full scan takes priority over any number of incremental batches in this window.
@@ -4931,20 +4938,29 @@ function boot(){
     releaseDetachedLoops(records);
     if(accessibleCc&&(!accessibleCc.player.isConnected||(accessibleCc.panel&&!accessibleCc.panel.isConnected)))syncAccessibleCc();
     const home=document.documentElement.dataset.bsPage==='home';
+    // Only a marked card can stop being an ad through a change inside it. Other marked nodes
+    // match AD_SELECTOR themselves.
+    const inAdCard=node=>!!node?.closest('[data-bs-ad=true]')?.matches(FEED_CARD+','+AD_CONTAINER);
     const needsScan=r=>{
       const target=r.target.nodeType===1?r.target:r.target.parentElement;
+      // The carousel stays mounted while hidden as an ad and keeps rotating every 5 s
+      // (link, dots, text, tag). Nothing in it affects the cards.
+      if(home&&target?.closest('.recommended-swipe'))return false;
       if(r.type==='attributes'){
         if(!home)return false;
         if(r.attributeName==='src')return !!target.closest('[data-bs-stuck=true]')||
           (target.matches('img')&&!target.getAttribute('src')&&!!target.closest(FEED_CARD));
         if((r.attributeName==='style'||r.attributeName==='hidden')&&!target.matches(FEED_CARD))return false;
         if(!target.closest('.bili-feed4-layout'))return false;
-        if(r.attributeName==='id')return target.id==='slide_ad'||!!target.closest('[data-bs-ad=true]');
-        return r.attributeName!=='class'||target.matches(FEED_CARD)||target.matches(AD_LABEL)||target.matches(AD_SELECTOR)||!!target.closest('[data-bs-ad=true]');
+        if(r.attributeName==='id')return target.id==='slide_ad'||inAdCard(target);
+        // B站 adds spm_id_from to a link on its first click or right-click.
+        if(r.attributeName==='href'||r.attributeName==='data-target-url')
+          return !!target.closest(FEED_CARD)&&withoutSpm(r.oldValue)!==withoutSpm(target.getAttribute(r.attributeName));
+        return r.attributeName!=='class'||target.matches(FEED_CARD)||target.matches(AD_LABEL)||target.matches(AD_SELECTOR)||inAdCard(target);
       }
       if(target?.closest('.basic-desc-info,.desc-info-text,#v_desc .info,'+AD_LABEL))return true;
       if(home&&r.removedNodes.length){
-        if(target?.closest('[data-bs-ad=true]'))return true;
+        if(inAdCard(target))return true;
         // Removing the last link or image can turn an existing card back into a skeleton.
         if(target?.closest(FEED_CARD)&&[...r.removedNodes].some(n=>n.nodeType===1&&
           (n.matches('a,img')||n.querySelector('a,img'))))return true;
@@ -4956,7 +4972,7 @@ function boot(){
     // Ignore its presentation changes without discarding other mutations in that batch.
     const changes=records.filter(needsScan);
     if(changes.length)scheduleScan(appendedHomeCards(changes));
-  });observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,
+  });observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeOldValue:true,
     attributeFilter:['class','style','hidden','id','href','data-target-url','data-ad-label','src']});
   mediaTheme.addEventListener('change',applyPreferences);
   document.addEventListener('pointerdown',applyAudioBoost,{passive:true});document.addEventListener('keydown',applyAudioBoost);document.addEventListener('loadedmetadata',applyAudioBoost,true);window.addEventListener('pagehide',stopSoundBalance);window.addEventListener('pageshow',applyAudioBoost);
