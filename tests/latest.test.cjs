@@ -24,19 +24,56 @@ test('Windows scrolls natively by default and releases a pending animation when 
  assert.equal(wheel(),false);
 });
 
-test('wheel inertia keeps desktop zoom independent and remains unavailable on macOS',t=>{
- const win=app({runtime:{platform:'windows',chromeHost:true},reduceMotion:false});
+test('wheel inertia keeps header Ctrl+wheel zoom independent, needs no Ctrl key event, and stays off on macOS',t=>{
+ const win=app({url:'https://www.bilibili.com/__bili_space_chrome__',html:'<!doctype html><html><body></body></html>',runtime:{platform:'windows',chromeHost:true},config:{onboardingSeen:true,languageChosen:true,wheelInertia:true},reduceMotion:false});
  t.after(win.close);
- const {w}=win;
- w.performance.now=()=>500;
- const modified=new w.WheelEvent('wheel',{deltaY:96,ctrlKey:true,cancelable:true,bubbles:true});
- w.document.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Control',ctrlKey:true,bubbles:true}));
- w.document.body.dispatchEvent(modified);
- w.document.dispatchEvent(new w.KeyboardEvent('keyup',{key:'Control',ctrlKey:false,bubbles:true}));
+ const {w}=win,d=w.document,el=d.createElement('div');el.style.overflowY='auto';d.body.append(el);
+ Object.defineProperty(el,'scrollHeight',{value:1000});Object.defineProperty(el,'clientHeight',{value:100});el.scrollTo=({top})=>el.scrollTop=top;
+ let frames=0;w.requestAnimationFrame=()=>++frames;w.cancelAnimationFrame=()=>{};w.performance.now=()=>500;
+ const wheel=(extra={})=>{const e=new w.WheelEvent('wheel',{deltaY:96,bubbles:true,cancelable:true,...extra});el.dispatchEvent(e);return e.defaultPrevented};
+ // No keydown, keyup or pointerover first: Ctrl was held before the header had focus.
+ assert.equal(wheel({ctrlKey:true}),true);
  assert.ok(win.messages.some(m=>m.type==='zoom-step'&&m.dir===-1));
+ assert.equal(frames,0);
+ assert.equal(wheel(),true);
+ assert.equal(frames,1);
  const mac=app({runtime:{platform:'macos'},config:{wheelInertia:true},reduceMotion:false});
  t.after(mac.close);
  assert.equal(mac.w.document.querySelector('#bili-space-root').shadowRoot.querySelector('#pref-wheelInertia'),null);
+ const plain=new mac.w.WheelEvent('wheel',{deltaY:96,bubbles:true,cancelable:true});mac.w.document.body.dispatchEvent(plain);
+ assert.equal(plain.defaultPrevented,false);
+});
+
+test('Windows pages leave Ctrl+wheel to the host and never hold a blocking wheel listener',t=>{
+ const blocking=[];
+ const a=app({runtime:{platform:'windows',chromeHost:true},reduceMotion:false,before(w){
+  for(const target of [w,w.document]){const add=target.addEventListener;target.addEventListener=function(type,fn,options){if(type==='wheel'&&!(options&&options.passive===true))blocking.push(options);return add.call(target,type,fn,options);};}
+ }});
+ t.after(a.close);
+ const {w}=a,d=w.document,el=d.createElement('div');d.body.append(el);
+ const wheel=(extra={})=>{const e=new w.WheelEvent('wheel',{deltaY:96,bubbles:true,cancelable:true,...extra});el.dispatchEvent(e);return e.defaultPrevented};
+ assert.deepEqual(blocking,[]);
+ assert.ok(a.messages.some(m=>m.type==='page-zoom'));
+ // Ctrl held before the page loaded or while another view had focus: only the wheel reaches the page.
+ assert.equal(wheel({ctrlKey:true}),false);
+ d.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Control',ctrlKey:true,bubbles:true}));
+ el.dispatchEvent(new w.MouseEvent('pointerover',{ctrlKey:true,bubbles:true}));
+ assert.equal(wheel({ctrlKey:true}),false);
+ d.dispatchEvent(new w.KeyboardEvent('keyup',{key:'Control',bubbles:true}));
+ assert.equal(wheel(),false);
+ assert.deepEqual(blocking,[]);
+ assert.ok(!a.messages.some(m=>m.type==='zoom-step'));
+});
+
+test('the host zooms Ctrl+wheel over a page itself and never passes it to the page',()=>{
+ const fs=require('node:fs'),comp=fs.readFileSync('src/composition56.hpp','utf8'),main=fs.readFileSync('src/main.cpp','utf8');
+ const forward=comp.slice(comp.indexOf('bool forwardMouse('),comp.indexOf('bool forwardPointer('));
+ const intercept=forward.search(/if\(msg==WM_MOUSEWHEEL&&\(GET_KEYSTATE_WPARAM\(wp\)&MK_CONTROL\)&&target!=chromeController\)\{if\(!\(GET_KEYSTATE_WPARAM\(wp\)&MK_SHIFT\)\)zoomWheel\(GET_WHEEL_DELTA_WPARAM\(wp\)\);return true;\}/);
+ assert.ok(intercept>0);
+ assert.ok(intercept<forward.indexOf('send(target,'));
+ assert.match(main,/void zoomWheel\(int delta\)\{[^}]*if\(!delta\|\|now-at<90\)return;\s*at=now;zoomStep\(delta>0\?1:-1\);/);
+ assert.match(main,/void zoomStep\(int dir\)\{[\s\S]{0,600}if\(!dir\|\|!\(zoomBase>0\)\|\|full\|\|pip\|\|!activeTab\|\|!activeTab->controller\)return;/);
+ assert.match(main,/type=="zoom-step"\)\{[^\n]*\n[^\n]*\n\s*zoomStep\(m\.value\("dir",0\)\);/);
 });
 
 test('short wheel inertia progresses, clamps and cancels; precision / reduced-motion remain native',()=>{

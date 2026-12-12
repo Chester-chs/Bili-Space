@@ -4820,19 +4820,10 @@ function reportChromeLayout(){
     const key=JSON.stringify([rects,modal]);if(key===chromeLayoutKey)return;chromeLayoutKey=key;native('chrome-layout',{rects,modal});
   });
 }
-// Ctrl+wheel (over the header or the page) zooms one step per notch; the client animates the step instead of the browser jumping.
-function installZoomWheel(){
-  let at=0,listening=false;
-  const zoom=e=>{if(!e.ctrlKey)return;e.preventDefault();const now=performance.now();if(now-at<90||!e.deltaY)return;at=now;native('zoom-step',{dir:e.deltaY<0?1:-1});};
-  if(NATIVE_PLATFORM!=='windows'||CHROME_VIEW){addEventListener('wheel',zoom,{passive:false});return;}
-  const arm=e=>{
-    const on=!!e.ctrlKey;
-    if(on===listening)return;
-    listening=on;
-    if(on)addEventListener('wheel',zoom,{passive:false});else removeEventListener('wheel',zoom);
-  };
-  for(const type of ['keydown','keyup','pointerover','blur'])addEventListener(type,arm,{capture:true,passive:true});
-}
+// Ctrl+wheel over the header zooms one step per notch; the client animates the step instead of the browser jumping.
+// Over a page the host does the same before the page sees the wheel (comp::forwardMouse), so pages keep no blocking
+// wheel listener for it and still zoom when they never saw the Ctrl key.
+function installZoomWheel(){let at=0;addEventListener('wheel',e=>{if(!e.ctrlKey)return;e.preventDefault();const now=performance.now();if(now-at<90||!e.deltaY)return;at=now;native('zoom-step',{dir:e.deltaY<0?1:-1});},{passive:false});}
 function installChromeView(){
   if(!CHROME_VIEW||!shadow)return;
   // A click on the separate header WebView can leave keyboard focus there after the feed is visible.
@@ -4975,7 +4966,7 @@ function boot(){
   {let lone=false;document.addEventListener('keydown',e=>{lone=e.code==='ShiftRight'&&!e.repeat;},true);
    document.addEventListener('keyup',e=>{if(e.code!=='ShiftRight'||!lone||!PREFS.clickGui)return;lone=false;const t=e.composedPath()[0];if(t?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
      if(CHROME_VIEW)openClickGui();else native('open-settings',{tab:''});},true);}
-  native('updates',{action:'status'});startI18n();scheduleLanguagePicker();scheduleOnboarding();scheduleWhatsNew();startNews();if(CONTENT_VIEW){native('page-zoom');installZoomWheel();}
+  native('updates',{action:'status'});startI18n();scheduleLanguagePicker();scheduleOnboarding();scheduleWhatsNew();startNews();if(CONTENT_VIEW)native('page-zoom');
   loadOfficialSearchHistory();
   // A video page carries its own loading cover from here on, so its tab can be shown now (about 0.8 s sooner than
   // waiting for the load event); the cover stays until the video itself is ready.

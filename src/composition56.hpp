@@ -5,7 +5,7 @@
 // Win7, a failed DirectComposition start or the windowedWebView setting fall back to windowed hosting.
 #include <dcomp.h>
 #include <d3d11.h>
-void stepActive(int direction);
+void stepActive(int direction);void zoomWheel(int delta);
 namespace comp{
 // IID_IDCompositionDevice; the MinGW header declares the interface without its GUID.
 constexpr GUID deviceIid{0xC37EA93A,0xE7AA,0x450D,{0xB1,0x6F,0x97,0x46,0xCB,0x04,0x07,0xF3}};
@@ -222,6 +222,10 @@ bool forwardMouse(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     }
     ICoreWebView2Controller* target=capturedTarget?capturedTarget:targetAt(point);
     if(target!=pointerTarget){if(pointerTarget&&views.count(pointerTarget))send(pointerTarget,COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE,COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS(0),0,{0,0});pointerTarget=target;}
+    // Ctrl+wheel over a page is the client's zoom, decided here from the wheel's own key state and never passed on: the
+    // page may not have seen Ctrl (focus in the header or another window, Ctrl held before it loaded), so it cannot tell,
+    // and the browser's own zoom must not run. Pages then need no blocking wheel listener. The header keeps its listener.
+    if(msg==WM_MOUSEWHEEL&&(GET_KEYSTATE_WPARAM(wp)&MK_CONTROL)&&target!=chromeController){if(!(GET_KEYSTATE_WPARAM(wp)&MK_SHIFT))zoomWheel(GET_WHEEL_DELTA_WPARAM(wp));return true;}
     const bool down=msg==WM_LBUTTONDOWN||msg==WM_RBUTTONDOWN||msg==WM_MBUTTONDOWN||msg==WM_XBUTTONDOWN;
     if(down){SetCapture(hwnd);capturedTarget=target;if(focusTarget!=target){target->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);focusTarget=target;}}
     send(target,COREWEBVIEW2_MOUSE_EVENT_KIND(msg),keys,data,point);

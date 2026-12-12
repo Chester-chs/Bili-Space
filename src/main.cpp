@@ -689,6 +689,24 @@ void applyZoom(){
     zoomBase=z;z=std::clamp(z*manualZoom,.25,5.0);zoomApplied=z;if(!zoomDeferred){controller->put_ZoomFactor(z);if(!full)chromeZoom(z);}
     if(activeTab&&activeTab->view){wchar_t call[80];swprintf(call,80,L"window.BiliSpace?.setPageZoom?.(%.4f)",z);activeTab->view->ExecuteScript(call,nullptr);}
 }
+// One Ctrl+wheel notch zooms the visible page (and with it the header) to the browser's next step. Fullscreen and the
+// mini window keep their zoom.
+void zoomStep(int dir){
+    static const double steps[]{.25,.33,.5,.67,.75,.8,.9,1,1.1,1.25,1.5,1.75,2,2.5,3,4,5};double next=zoomApplied;
+    if(dir>0){for(double s:steps)if(s>zoomApplied+.001){next=s;break;}}else if(dir<0){for(int i=int(std::size(steps))-1;i>=0;--i)if(steps[i]<zoomApplied-.001){next=steps[i];break;}}
+    if(!dir||!(zoomBase>0)||full||pip||!activeTab||!activeTab->controller)return;
+    // Header messages run with the header's controller in scope; the zoom belongs to the visible page.
+    auto* scoped=controller;controller=activeTab->controller;double shown=zoomApplied;controller->get_ZoomFactor(&shown);
+    manualZoom=std::clamp(next/zoomBase,.25,5.0);zoomDeferred=true;applyZoom();zoomDeferred=false;
+    zoomFrom=shown;zoomTo=zoomApplied;zoomStart=GetTickCount64();zoomCtl=controller;zoomAnimating=true;controller=scoped;SetTimer(windowHandle,7770,10,nullptr);
+}
+// Ctrl+wheel over a page, seen by the host before the page (comp::forwardMouse): at most one step per 90ms, like the
+// header's own listener, so a touchpad pinch's burst of small notches does not race through the steps.
+void zoomWheel(int delta){
+    static ULONGLONG at=0;const ULONGLONG now=GetTickCount64();
+    if(!delta||now-at<90)return;
+    at=now;zoomStep(delta>0?1:-1);
+}
 void fit(){chromePlace();if(controller){RECT rc;GetClientRect(windowHandle,&rc);controller->put_Bounds(rc);applyZoom();}}
 void toggleFull(bool on);
 // GetDpiForWindow 在 Windows 7 上没有，动态取
@@ -919,12 +937,7 @@ void receive(ICoreWebView2WebMessageReceivedEventArgs* args){
             if(activeTab&&activeTab->view)activeTab->view->ExecuteScript(L"window.BiliSpace?.rollFeed?.()",nullptr);
         }else if(type=="zoom-step"){
             // Ctrl+wheel over the header zooms the page (and with it the header) in the browser's own steps.
-            static const double steps[]{.25,.33,.5,.67,.75,.8,.9,1,1.1,1.25,1.5,1.75,2,2.5,3,4,5};const int dir=m.value("dir",0);double next=zoomApplied;
-            if(dir>0){for(double s:steps)if(s>zoomApplied+.001){next=s;break;}}else if(dir<0){for(int i=int(std::size(steps))-1;i>=0;--i)if(steps[i]<zoomApplied-.001){next=steps[i];break;}}
-            // Header messages run with the header's controller in scope; the zoom belongs to the visible page.
-            if(dir&&zoomBase>0&&!full&&!pip&&activeTab&&activeTab->controller){auto* scoped=controller;controller=activeTab->controller;double shown=zoomApplied;controller->get_ZoomFactor(&shown);
-                manualZoom=std::clamp(next/zoomBase,.25,5.0);zoomDeferred=true;applyZoom();zoomDeferred=false;
-                zoomFrom=shown;zoomTo=zoomApplied;zoomStart=GetTickCount64();zoomCtl=controller;zoomAnimating=true;controller=scoped;SetTimer(windowHandle,7770,10,nullptr);}
+            zoomStep(m.value("dir",0));
         }else if(type=="news"){fetchNews();
         }else if(type=="prewarm-video"){if(config.value("homePreload",false)&&!officialVideoStyle())prewarmVideo(wide(m.value("url",std::string{})));
         }else if(type=="crash-check"){offerLastCrash();
