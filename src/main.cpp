@@ -915,7 +915,8 @@ void receive(ICoreWebView2WebMessageReceivedEventArgs* args){
         }else if(type=="page-zoom"){if(webview){wchar_t call[80];swprintf(call,80,L"window.BiliSpace?.setPageZoom?.(%.4f)",zoomApplied>0?zoomApplied:1.0);webview->ExecuteScript(call,nullptr);}
         }else if(type=="page-scrolled"){if(viewScopeActive)chromeExecute(m.value("past",false)?L"window.BiliSpace?.setPageScrolled?.(true)":L"window.BiliSpace?.setPageScrolled?.(false)");
         }else if(type=="page-top"){if(activeTab&&activeTab->view)activeTab->view->ExecuteScript(L"window.BiliSpace?.scrollPageTop?.()",nullptr);
-        }else if(type=="feed-roll"){if(activeTab&&activeTab->view)activeTab->view->ExecuteScript(L"window.BiliSpace?.rollFeed?.()",nullptr);
+        }else if(type=="feed-roll"){if(configDirty)flushConfig(); // 刚改的过滤条件要先写进页面脚本，不然换出来的一批还是按旧设置
+            if(activeTab&&activeTab->view)activeTab->view->ExecuteScript(L"window.BiliSpace?.rollFeed?.()",nullptr);
         }else if(type=="zoom-step"){
             // Ctrl+wheel over the header zooms the page (and with it the header) in the browser's own steps.
             static const double steps[]{.25,.33,.5,.67,.75,.8,.9,1,1.1,1.25,1.5,1.75,2,2.5,3,4,5};const int dir=m.value("dir",0);double next=zoomApplied;

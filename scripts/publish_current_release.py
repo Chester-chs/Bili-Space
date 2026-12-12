@@ -34,7 +34,7 @@ def api(path,method='GET',data=None,content_type='application/json'):
     assert url.startswith(f'https://api.github.com/repos/{repo}/') or url.startswith(f'https://uploads.github.com/repos/{repo}/')
     body = json.dumps(data).encode() if data is not None and content_type=='application/json' else data
     request = urllib.request.Request(url,data=body,method=method,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'], 'User-Agent':'Bili-Space-release','Content-Type':content_type})
-    with urllib.request.urlopen(request, timeout=60) as r: return json.load(r)
+    with urllib.request.urlopen(request, timeout=60) as r: body=r.read(); return json.loads(body) if body else None
 release = next((r for r in api('/releases?per_page=100') if r['tag_name']==tag),None)
 release_name=json.loads((ROOT/'assets/app-info.json').read_text(encoding='utf8')).get('releaseName','Bili-Space '+version)
 metadata={'tag_name':tag,'target_commitish':os.environ['GITHUB_SHA'],'name':release_name,'body':(ROOT/'docs'/'releases'/f'RELEASE-{version}.md').read_text(encoding='utf8')}
@@ -42,6 +42,9 @@ if release is None: release = api('/releases','POST',{**metadata,'draft':True})
 elif release['draft']: release = api('/releases/'+str(release['id']),'PATCH',metadata)
 for p in files:
     existing = next((a for a in release['assets'] if a['name']==p.name), None)
+    # 撤回的版本（删了标签）会变回草稿，草稿里的旧安装包可以换；已经公开的绝不覆盖
+    if existing and release['draft'] and existing.get('digest') != 'sha256:'+checksums[p.name]:
+        api('/releases/assets/'+str(existing['id']),'DELETE'); existing = None
     if existing:
         assert existing.get('digest') == 'sha256:'+checksums[p.name], 'Existing asset mismatch; refusing overwrite'
     else:

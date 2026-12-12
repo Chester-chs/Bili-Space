@@ -135,3 +135,14 @@ test('task manager grouping is off by default, needs a confirmed trial and never
   s.querySelector('#task-group-undo').click();assert.deepEqual(trials(),[true,false]);assert.equal(savedOn(),false);assert.equal(s.querySelector('#task-group-trial'),null);
   flip();s.querySelector('#task-group-keep').click();assert.equal(savedOn(),true);
 });
+test('the home filter button sits with upload and settings, edits the common rules and keeps their spring',async t=>{
+  const js=fs.readFileSync('assets/enhance.js','utf8');
+  assert.match(js,/:is\(#settings-trigger,\.upload,#feed-filter\)\{opacity:\.5;transition:opacity [^}]*scale 650ms/);assert.match(js,/page=dynamic\] :is\(\.bg,\.bgc,/);assert.match(js,/--graph_bg_thin_rgb:41,41,46/);
+  assert.match(fs.readFileSync('src/main.cpp','utf8'),/type=="feed-roll"\)\{if\(configDirty\)flushConfig\(\)/);
+  const a=app({url:'https://www.bilibili.com/',html:'<!doctype html><html><body></body></html>',config:{onboardingSeen:true,languageChosen:true}});t.after(a.close);
+  const {w}=a,s=w.document.querySelector('#bili-space-root').shadowRoot,button=s.querySelector('#feed-filter'),panel=s.querySelector('#feed-filter-panel');
+  assert.equal(button.hidden,false);assert.equal(panel.hidden,true);button.click();assert.equal(panel.hidden,false);assert.equal(button.getAttribute('aria-expanded'),'true');
+  const play=panel.querySelector('[data-feed=feedMinPlay]');play.value='10000';play.dispatchEvent(new w.Event('change',{bubbles:true}));
+  assert(a.messages.some(m=>m.type==='config'&&m.value?.feedMinPlay===10000));assert.equal(button.dataset.on,'true');
+  panel.querySelector('[data-feed-reset]').click();assert(a.messages.some(m=>m.type==='config'&&m.value?.feedMinPlay===0));assert.equal(button.dataset.on,'false');
+});
