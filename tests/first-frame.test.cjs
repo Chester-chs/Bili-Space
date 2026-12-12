@@ -124,3 +124,11 @@ test('a routed video click survives its page losing focus, and background views 
   assert.match(tabs,/put_IsVisible\(FALSE\);[\s\S]{0,200}window\.BiliSpace\?\.tabHidden\?window\.BiliSpace\.tabHidden\(\):document\.querySelectorAll\('video,audio'\)/);
   assert.match(tabs,/t==activeTab\|\|t->opener!=activeTab\|\|/);
 });
+test('bundled bilibili scripts keep the V8 code cache and content views hide their header copy from the start',()=>{
+  const main=fs.readFileSync('src/main.cpp','utf8'),js=fs.readFileSync('assets/enhance.js','utf8');
+  assert.match(main,/browserArgs\+=L" --js-flags=--optimize-for-size";\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*browserArgs\+=L" --enable-features=msWebView2CodeCache";/);
+  const mount=js.slice(js.indexOf('function mountShell(){'),js.indexOf('function mountShell(){')+600);
+  assert.match(mount,/root\.dataset\.mode=CHROME_VIEW\?'chrome':CHROME_HOST\?'content':'page';/);
+  assert.ok(mount.indexOf('root.dataset.mode=')<mount.indexOf('shadow.innerHTML'),'the mode is set before the header is built');
+  assert.match(js,/:host\(\[data-mode=content\]\) :is\(#chrome,/);
+});

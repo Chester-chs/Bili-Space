@@ -3991,6 +3991,9 @@ function openSettings(tab,local=false,classic=false){if(CONTENT_VIEW&&!local){na
 }
 function mountShell(){
   root=document.createElement('bili-space-shell');root.id='bili-space-root';shadow=root.attachShadow({mode:'open'});
+  // A content view under the native header hides its copy of the header from the start: until boot sets the mode the
+  // whole header (some 800 layout objects) was laid out with every forced layout of the page while it was being parsed.
+  root.dataset.mode=CHROME_VIEW?'chrome':CHROME_HOST?'content':'page';
   root.dataset.platform=NATIVE_PLATFORM;
   shadow.innerHTML=`<style>${shellCss}
 :host([data-platform=macos]) .header-left{padding-left:78px}:host([data-platform=macos]) .video-home-top{left:78px}:host([data-platform=macos]) .lights,:host([data-platform=macos]) .window-actions,:host([data-platform=linux]) .lights,:host([data-platform=linux]) .window-actions{display:none!important}:host([data-platform=macos]) .row:has([data-pref=trafficLights]),:host([data-platform=linux]) .row:has([data-pref=trafficLights]),:host([data-platform=macos]) .row:has([data-pref=srMode]),:host([data-platform=linux]) .row:has([data-pref=srMode]),:host([data-platform=macos]) .row:has([data-pref=fiMode]),:host([data-platform=linux]) .row:has([data-pref=fiMode]){display:none}
