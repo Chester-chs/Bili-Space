@@ -84,6 +84,13 @@ test('content views do not measure their hidden header copy',()=>{
   assert.match(src,/function layoutHeaderLeading\(\)\{if\(!shadow\|\|CONTENT_VIEW\)return;/);
   assert.match(src,/if\(CONTENT_VIEW\)\{top\.hidden=!show;left\.dataset\.video=String\(show\);return;\}/);
 });
+test('a video that starts before DOMContentLoaded reveals its tab at once',()=>{
+  const main=fs.readFileSync('src/main.cpp','utf8');
+  // The listener is part of the document-start snippet, not of enhance.js boot (which waits for DOMContentLoaded).
+  const snippet=main.slice(main.indexOf('window.__bsPaintReady=()=>'),main.indexOf('if(RUNTIME.testing){window.__bsSurfaceSamples'));
+  assert.match(snippet,/document\.addEventListener\('playing',e=>\{if\(e\.target instanceof HTMLMediaElement&&!window\.__bsEarlyPlay\)\{window\.__bsEarlyPlay=true;window\.__bsPaintReady\(\);\}\},true\)/);
+  assert.match(snippet,/RUNTIME\.chromeHost&&location\.pathname!=='\/__bili_space_chrome__'/);
+});
 test('description links and the video bar wait for the page app, and the bar keeps its room meanwhile',()=>{
   const js=fs.readFileSync('assets/enhance.js','utf8');
   const linkify=js.slice(js.indexOf('function linkifyDescriptions(){'),js.indexOf('function linkifyDescriptions(){')+400);
