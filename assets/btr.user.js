@@ -557,7 +557,7 @@ const chrome = (() => {
   // another try through the exploration slot.
   const MEASUREMENT_TTL_MS = 90000;
 
-  function createResolver(representation, getMode, bans = null, getCustomHosts = null) {
+  function createResolver(representation, getMode, bans = null, getCustomHosts = null, includeOriginals = null) {
     const health = new Map();
     // What is known about a node's speed, per node and file, without the query. An address
     // with a fresh signature is the same route, so it starts with what its predecessor
@@ -593,7 +593,15 @@ const chrome = (() => {
     let rangeCursor = 0;
 
     function allUrls() {
-      return representationUrls(representation, getMode?.(), getCustomHosts?.() || []);
+      const mode = getMode?.();
+      const regional = representationUrls(representation, mode, getCustomHosts?.() || []);
+      if (mode === "custom" || !includeOriginals?.()) return regional;
+      // Let the existing measured-throughput ranking compare the site's own delivery routes
+      // with the regional pool. No additional synthetic hosts or different representations.
+      const backup = representation.backupUrl || representation.backup_url || [];
+      const direct = [representation.baseUrl || representation.base_url, ...(Array.isArray(backup) ? backup : [])]
+        .map(safeMediaUrl).filter(url => url && !isRelayUrl(url));
+      return [...new Set([...direct, ...regional])];
     }
 
     // Banned nodes are left out. If every node is banned, keep using them rather
@@ -3552,6 +3560,60 @@ const chrome = (() => {
   let active = null;
   let passthroughFetch = nativeFetch;
 
+  // Fetch only the small DASH indexes on the video the user opened. No speculative playback,
+  // quality change or rewritten URL. The player can reuse the partial responses in its HTTP cache.
+  function primePlayerIndex() {
+    if (typeof RUNTIME === "undefined" || RUNTIME.platform !== "windows" ||
+        root.location.hostname !== "www.bilibili.com" || !/^\/(?:zh-Hans\/)?video\/BV[\da-zA-Z]{10}\/?$/.test(root.location.pathname) ||
+        document.hidden || root.navigator.connection?.saveData || root.location.hash === "#bs-prewarm") return;
+    let prefs;
+    try {
+      const sync = typeof GM_INITIAL === "undefined" ? null : GM_INITIAL.sync;
+      prefs = core.normalizeSettings(typeof sync === "string" ? JSON.parse(sync) : sync || {});
+    } catch { return; }
+    if (!prefs.enabled || prefs.mode === "custom" || prefs.takeover !== "compat") return;
+    const page = root.location.href;
+    const controller = new AbortController();
+    const observer = new MutationObserver(check);
+    const timer = setTimeout(stop, 3500);
+    function stop() {
+      clearTimeout(timer);
+      observer.disconnect();
+      controller.abort();
+      root.removeEventListener("pagehide", stop);
+    }
+    function check() {
+      if (document.hidden || root.location.href !== page) return stop();
+      const data = root.__playinfo__?.data;
+      if (!Array.isArray(data?.dash?.video)) return;
+      observer.disconnect();
+      const tracks = data.dash.video.filter(t => t && t.id === data.quality).slice(0, 2);
+      if (Array.isArray(data.dash.audio)) tracks.push(data.dash.audio[0]);
+      const seen = new Set();
+      for (const track of tracks) {
+        const base = track?.segment_base || track?.segmentBase || track?.SegmentBase;
+        const range = core.parseByteRange(base?.index_range || base?.indexRange || base?.IndexRange || "");
+        const url = track?.baseUrl || track?.base_url;
+        if (!range || range.end < 1 || range.end >= 65536 || typeof url !== "string" ||
+            !url.startsWith("https://") || !core.isBilibiliMediaUrl(url) || seen.has(url)) continue;
+        const u = new URL(url);
+        if (u.username || u.password || u.port || !u.pathname.endsWith(".m4s") ||
+            !/(?:^|\.)(?:bilivideo\.(?:com|cn)|akamaized\.net)$/i.test(u.hostname)) continue;
+        seen.add(url);
+        nativeFetch(url, {
+          headers: { Range: "bytes=0-" + range.end }, credentials: "omit", mode: "cors",
+          redirect: "error", signal: controller.signal
+        }).then(response => response.status === 206 && Number(response.headers.get("Content-Length")) === range.end + 1
+          ? response.arrayBuffer() : response.body?.cancel()).catch(() => {});
+      }
+    }
+    root.addEventListener("pagehide", stop, { once: true });
+    observer.observe(document, { childList: true, subtree: true });
+    check();
+  }
+  primePlayerIndex();
+
+
   function nativeCore(video) {
     const wrapper = root.player?.__core?.(), dash = wrapper?.getCorePlayer?.();
     if (!dash || dash.getVideoElement?.() !== video) return null;
@@ -4075,7 +4137,9 @@ const chrome = (() => {
         const parsed = new URL(url), key = parsed.pathname + parsed.search;
         if (!cache.has(key)) {
           if (cache.size >= 64) cache.delete(cache.keys().next().value);
-          cache.set(key, resolvers.createResolver({ ...track.representation, baseUrl: url, base_url: url }, () => settings().mode, options.cdnBans, () => settings().customHosts));
+          cache.set(key, resolvers.createResolver({ ...track.representation, baseUrl: url, base_url: url },
+            () => settings().mode, options.cdnBans, () => settings().customHosts,
+            () => typeof RUNTIME !== "undefined" && RUNTIME.platform === "windows" && settings().autoConcurrency));
         }
         return cache.get(key);
       },

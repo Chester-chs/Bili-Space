@@ -1930,7 +1930,24 @@ function installTV(){if(deviceKind()!=='tv'||window.__bsTV)return;window.__bsTV=
   let lastUrl=location.href;setInterval(()=>{if(location.href!==lastUrl){lastUrl=location.href;cur=null;zone=pageKind()==='video'?'player':'header';ring.removeAttribute('data-on');}else place();},400);
   if(pageKind()==='video')zone='player';}
 // 首页预加载：鼠标在视频卡片上停 0.3 秒，就让客户端用后台备用页把这个视频先打开（不播放）；点进去直接显示，几乎不用等
+// Let all page handlers run before deciding whether the dock should own this click.
+// Waiting for NavigationStarting first issues a request in the old WebView.
+function routeVideoClick(event){
+  if(event.defaultPrevented||!event.cancelable||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||
+     !PAGE_VIEW||PREFS.videoDock===false||PREFS.officialVideoStyle||pipActive||fullActive||pageKind()==='video')return;
+  const a=event.composedPath().find(node=>node?.matches?.('a[href]'));
+  if(!a||a.hasAttribute('download')||(a.target&&!/^_(self|blank)$/i.test(a.target)))return;
+  try{
+    const target=new URL(a.href,location.href);
+    if(target.origin!=='https://www.bilibili.com'||target.username||target.password||
+       !/^\/(?:zh-Hans\/)?video\/BV[0-9A-Za-z]{10}\/?$/.test(target.pathname))return;
+    if(!target.pathname.endsWith('/'))target.pathname+='/';
+    if(target.href.length>4096||typeof window.chrome?.webview?.postMessage!=='function')return;
+    native('navigate',{url:target.href});event.preventDefault();
+  }catch{} // If the bridge is unavailable the normal link remains usable.
+}
 function installHomePrewarm(){if(!PAGE_VIEW||typeof RUNTIME==='undefined')return;let timer=0,last='';
+  if(RUNTIME.directVideo)addEventListener('click',routeVideoClick);
   document.addEventListener('pointerover',e=>{if(!PREFS.homePreload||pageKind()!=='home')return;const a=e.target.closest?.('.bili-video-card a[href*="/video/BV"],.feed-card a[href*="/video/BV"]');if(!a)return;
     const url=a.href;if(url===last)return;clearTimeout(timer);timer=setTimeout(()=>{last=url;native('prewarm-video',{url});},300);},{passive:true});
   document.addEventListener('pointerout',e=>{if(e.target.closest?.('.bili-video-card,.feed-card')&&!e.relatedTarget?.closest?.('.bili-video-card,.feed-card'))clearTimeout(timer);},{passive:true});}

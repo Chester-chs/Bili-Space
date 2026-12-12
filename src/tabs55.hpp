@@ -58,10 +58,44 @@ void syncTabMemoryPressure(Tab* t){
         t->view->ExecuteScript(memoryPressure?L"window.BiliSpace?.setMemoryPressure?.(true)":L"window.BiliSpace?.setMemoryPressure?.(false)",nullptr);
 }
 void cancelNavigationFeedback(ICoreWebView2* view){if(view)view->ExecuteScript(L"window.BiliSpace?.setLoading?.(false);window.BiliSpace?.cancelVideoLoading?.()",nullptr);}
+// A hidden WebView may throttle the player until document load. Keep the previous tab on screen
+// and clip the incoming visual while it loads. Do not change sound or visibility for preloads.
+void stageVideoLoad(Tab* t){
+    if(!t||!t->view||!t->controller||!t->video||t->closed||t==activeTab||
+       !IsWindowVisible(windowHandle)||IsIconic(windowHandle))return;
+    auto it=comp::views.find(t->controller);
+    if(it==comp::views.end()||!it->second.visual||it->second.staged)return;
+    ICoreWebView2_8* audio{};
+    if(FAILED(t->view->QueryInterface(__uuidof(ICoreWebView2_8),reinterpret_cast<void**>(&audio)))||!audio)return;
+    BOOL muted=FALSE;
+    auto& v=it->second;
+    if(SUCCEEDED(audio->get_IsMuted(&muted))&&(muted||SUCCEEDED(audio->put_IsMuted(TRUE)))){
+        D2D_RECT_F empty{};
+        if(SUCCEEDED(v.visual->SetClip(empty))&&SUCCEEDED(comp::device->Commit())&&SUCCEEDED(t->controller->put_IsVisible(TRUE))){
+            v.staged=true;v.restoreSound=!muted;
+        }else{
+            v.visual->SetClip(static_cast<IDCompositionClip*>(nullptr));comp::device->Commit();
+            if(!muted)audio->put_IsMuted(FALSE);
+        }
+    }
+    audio->Release();
+}
+void finishStaging(Tab* t){
+    auto it=comp::views.find(t->controller);
+    if(it==comp::views.end()||!it->second.staged)return;
+    auto& v=it->second;
+    v.staged=false;
+    v.visual->SetClip(static_cast<IDCompositionClip*>(nullptr));comp::device->Commit();
+    ICoreWebView2_8* audio{};
+    if(v.restoreSound&&SUCCEEDED(t->view->QueryInterface(__uuidof(ICoreWebView2_8),reinterpret_cast<void**>(&audio)))&&audio){
+        audio->put_IsMuted(FALSE);audio->Release();
+    }
+    v.restoreSound=false;
+}
 void activateTab(Tab* t){
     if(!t||t->closed||!t->controller||t==activeTab)return;
     Tab* old=activeTab;activeTab=t;t->used=++tabClock;webview=t->view;controller=t->controller;viewScopeActive=true;
-    tabMemory(t,false);fit();t->controller->put_IsVisible(TRUE);syncTabMemoryPressure(t);
+    tabMemory(t,false);fit();finishStaging(t);t->controller->put_IsVisible(TRUE);syncTabMemoryPressure(t);
     if(old&&old->controller&&!old->closed){
         // The page remembers what was playing so switching back resumes it.
         old->view->ExecuteScript(L"window.BiliSpace?.tabHidden?window.BiliSpace.tabHidden():document.querySelectorAll('video,audio').forEach(m=>{try{m.pause()}catch{}})",nullptr);
@@ -100,6 +134,8 @@ void revealPendingTab(Tab* t){
     {LPWSTR source{};t->view->get_Source(&source);const bool blank=!source||wcsncmp(source,L"about:",6)==0;CoTaskMemFree(source);if(blank)return;}
     t->pendingShow=false;Tab* from=activeTab;
     if(from&&from!=t->opener&&from!=t){
+        t->controller->put_IsVisible(FALSE);
+        t->view->ExecuteScript(L"window.BiliSpace?.tabHidden?.()",nullptr);
         if(memoryPressure)tabMemoryHint(t,true);
         return;
     }
@@ -258,6 +294,7 @@ void openVideoTab(const std::wstring& uri,const std::wstring& key,Tab* opener=nu
         auto t=spareTab;spareTab=nullptr;notifyPrewarm(t->prewarmKey,"none");t->spare=t->warm=false;t->prewarmKey.clear();t->video=true;t->url=uri;t->key=key;t->opener=opener;t->order=++tabClock;t->used=t->order;dockSync();tabMemory(t,false);
         ICoreWebView2Controller2* c2{};if(SUCCEEDED(t->controller->QueryInterface(__uuidof(ICoreWebView2Controller2),reinterpret_cast<void**>(&c2)))){COREWEBVIEW2_COLOR color{255,BYTE(surfaceDark?22:250),BYTE(surfaceDark?22:250),BYTE(surfaceDark?24:250)};c2->put_DefaultBackgroundColor(color);c2->Release();}
         RECT rc{};GetClientRect(windowHandle,&rc);t->controller->put_Bounds(rc);t->pendingShow=true;SetTimer(windowHandle,pendingRevealTimer,8000,nullptr);
+        stageVideoLoad(t);
         t->view->Navigate(uri.c_str());log("video view opened (prepared)");if(testing)log("video navigate started @"+std::to_string(GetTickCount64()));
         scheduleSpare(6000);return;
     }
@@ -270,6 +307,7 @@ void openVideoTab(const std::wstring& uri,const std::wstring& key,Tab* opener=nu
         t->controller=c;c->AddRef();c->get_CoreWebView2(&t->view);c->put_IsVisible(FALSE);
         ICoreWebView2Controller2* c2{};if(SUCCEEDED(c->QueryInterface(__uuidof(ICoreWebView2Controller2),reinterpret_cast<void**>(&c2)))){COREWEBVIEW2_COLOR color{255,BYTE(surfaceDark?22:250),BYTE(surfaceDark?22:250),BYTE(surfaceDark?24:250)};c2->put_DefaultBackgroundColor(color);c2->Release();}
         wireView(c,t->view,env);
+        stageVideoLoad(t);
         auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([t](HRESULT hr,LPCWSTR id){if(std::find(tabs.begin(),tabs.end(),t)==tabs.end()||!t->view)return S_OK;if(SUCCEEDED(hr)&&id)t->injectionId=id;t->view->Navigate(t->url.c_str());return S_OK;});
         t->view->AddScriptToExecuteOnDocumentCreated(wide(script()).c_str(),injected);injected->Release();
         RECT rc{};GetClientRect(windowHandle,&rc);c->put_Bounds(rc);t->pendingShow=true;SetTimer(windowHandle,pendingRevealTimer,8000,nullptr);log("video view opened");if(testing)log("video navigate started @"+std::to_string(GetTickCount64()));return S_OK;
