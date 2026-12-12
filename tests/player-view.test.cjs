@@ -552,6 +552,27 @@ test('a mouse click leaves no focus in the 超分 control, so its menu closes wh
   assert.equal(d.activeElement,stats);
 });
 
+test('a mouse click leaves no focus in the 补帧 control, so Space does not switch frame generation again',t=>{
+  const env=setup(t),{w,d}=env;
+  installGpu(w);
+  const control=d.querySelector('.bs-fi-ctrl:not(.bs-sr-ctrl)'),prefs=()=>w.BiliSpace.state.prefs;
+  const click=(target,detail)=>target.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true,detail}));
+  const key=(target,name)=>target.dispatchEvent(new w.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}));
+  // A mouse press focuses the control (it has a tab stop); the click lets it go, so Space reaches the page.
+  for(const target of [control.querySelector('[data-fi-fps="120"]'),control.querySelector('[data-fi=toggle]'),control.querySelector('.bs-fi-ctrl-text')]){
+    control.focus();click(target,1);
+    assert.equal(control.contains(d.activeElement),false,target.textContent);
+    const mode=prefs().fiMode;key(d.activeElement,' ');
+    assert.equal(prefs().fiMode,mode,target.textContent);
+  }
+  // The keyboard still switches it and keeps focus for the next Tab.
+  control.focus();const mode=prefs().fiMode;key(control,'Enter');
+  assert.notEqual(prefs().fiMode,mode);
+  assert.equal(d.activeElement,control);
+  click(control,0);
+  assert.equal(d.activeElement,control);
+});
+
 // VideoEnhancer.prototype on its own, as the page defines it.
 function enhancerLibrary(prefs){
   const source=require('node:fs').readFileSync('assets/enhance.js','utf8');

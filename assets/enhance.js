@@ -4488,7 +4488,11 @@ video[data-bs-original=true]{box-sizing:border-box!important;object-fit:contain!
 `;
       document.head.append(st);}
     const toggle=()=>{const on=PREFS.fiMode==='off';update({fiMode:on?'rife':'off'});toast(on?'补帧已开启（最高 '+(PREFS.fiFps||60)+' 帧）':'补帧已关闭');setTimeout(syncFiButton,50);};
-    btn.addEventListener('click',e=>{e.stopPropagation();const fps=e.target.closest('[data-fi-fps]')?.dataset.fiFps;if(fps){update({fiFps:Number(fps)});if(PREFS.fiMode==='off')update({fiMode:'rife'});toast('补帧上限 '+fps+' 帧');setTimeout(syncFiButton,50);return;}if(e.target.closest('.bs-fi-menu')&&!e.target.closest('[data-fi=toggle]'))return;toggle();});btn.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}});
+    btn.addEventListener('click',e=>{e.stopPropagation();
+      // 和「超分」一样：鼠标点完不把焦点留在按钮上，否则之后按空格会再开关一次补帧，而不是暂停。键盘按下（detail 为 0）保留焦点。
+      if(e.detail>0&&btn.contains(document.activeElement))document.activeElement.blur();
+      const fps=e.target.closest('[data-fi-fps]')?.dataset.fiFps;if(fps){update({fiFps:Number(fps)});if(PREFS.fiMode==='off')update({fiMode:'rife'});toast('补帧上限 '+fps+' 帧');setTimeout(syncFiButton,50);return;}if(e.target.closest('.bs-fi-menu')&&!e.target.closest('[data-fi=toggle]'))return;toggle();});
+    btn.addEventListener('keydown',e=>{if(e.target===btn&&(e.key==='Enter'||e.key===' ')){e.preventDefault();toggle();}});
     quality.before(btn);}
   syncFiButton();
 }
