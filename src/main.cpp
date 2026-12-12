@@ -978,8 +978,11 @@ void receive(ICoreWebView2WebMessageReceivedEventArgs* args){
             else if(action=="fullscreen")toggleFull(!full);
         }else if(type=="navigate"){
             auto uri=wide(m.value("url",std::string{}));
-            if(viewScopeActive&&webview&&uri.size()<=4096&&trusted(uri)){
-                if(videoTabKey(uri).empty()||!routeTabNavigation(webview,uri))webview->Navigate(uri.c_str());
+            if(webview&&uri.size()<=4096&&trusted(uri)){
+                // The page cancelled its own navigation before sending this: a video link still opens in the dock when its
+                // page stopped being the visible tab in between (another video's reveal); only a plain navigation needs it visible.
+                const bool routed=!videoTabKey(uri).empty()&&routeTabNavigation(webview,uri);
+                if(!routed&&viewScopeActive)webview->Navigate(uri.c_str());
             }
         }else if(type=="load-ai"){
 #ifndef BILI_LEGACY_WIN7
@@ -1284,6 +1287,8 @@ void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Enviro
             // The bundled static files live on s1. Only documents can be served by the per-account page cache.
             // Audio/video ranges and unrelated API traffic must not take a synchronous trip to the UI thread.
             view->AddWebResourceRequestedFilter(L"https://s1.hdslb.com/*",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            // 精简页面拦下的埋点上报和广告采集（localShell::unwanted）也只登记这两个域名，不再让每个请求都绕到界面线程。
+            for(const auto* pattern:{L"https://data.bilibili.com/*",L"https://cm.bilibili.com/*"})view->AddWebResourceRequestedFilter(pattern,COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
             // Only the home view shows the pages kept in the per-account document cache. A video view never does (its site
             // pages return to home), so its document requests and responses skip the trip through this UI thread.
             if(pageCache)for(const auto* pattern:{L"https://www.bilibili.com/*",L"https://t.bilibili.com/*",L"https://space.bilibili.com/*",L"https://message.bilibili.com/*"})

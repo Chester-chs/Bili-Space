@@ -110,3 +110,17 @@ test('description links and the video bar wait for the page app, and the bar kee
   assert.match(js,/html\[data-bs-video-bar-wait=true\] \.left-container::before\{content:'';display:block;flex:none;height:30px/);
   assert.doesNotMatch(js,/siteMarkupSettled/);
 });
+test('narrow resource filters still cover every host the slim-page blocker refuses',()=>{
+  const main=fs.readFileSync('src/main.cpp','utf8'),shell=fs.readFileSync('src/local_shell.hpp','utf8');
+  const body=shell.slice(shell.indexOf('bool unwanted('),shell.indexOf('bool refuse('));
+  const hosts=[...body.matchAll(/host=="([a-z0-9.-]+)"|host!="([a-z0-9.-]+)"/g)].map(m=>m[1]||m[2]);
+  assert.deepEqual([...new Set(hosts)].sort(),['cm.bilibili.com','data.bilibili.com','s1.hdslb.com']);
+  for(const host of hosts)assert.ok(main.includes('L"https://'+host+'/*"'),host+' has a resource filter');
+  assert.doesNotMatch(main,/AddWebResourceRequestedFilter\(L"\*"/);
+});
+test('a routed video click survives its page losing focus, and background views never autoplay unseen',()=>{
+  const main=fs.readFileSync('src/main.cpp','utf8'),tabs=fs.readFileSync('src/tabs55.hpp','utf8');
+  assert.match(main,/const bool routed=!videoTabKey\(uri\)\.empty\(\)&&routeTabNavigation\(webview,uri\);\s*if\(!routed&&viewScopeActive\)webview->Navigate\(uri\.c_str\(\)\);/);
+  assert.match(tabs,/put_IsVisible\(FALSE\);[\s\S]{0,200}window\.BiliSpace\?\.tabHidden\?window\.BiliSpace\.tabHidden\(\):document\.querySelectorAll\('video,audio'\)/);
+  assert.match(tabs,/t==activeTab\|\|t->opener!=activeTab\|\|/);
+});

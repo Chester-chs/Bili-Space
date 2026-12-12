@@ -61,7 +61,8 @@ void cancelNavigationFeedback(ICoreWebView2* view){if(view)view->ExecuteScript(L
 // A hidden WebView may throttle the player until document load. Keep the previous tab on screen
 // and clip the incoming visual while it loads. Do not change sound or visibility for preloads.
 void stageVideoLoad(Tab* t){
-    if(!t||!t->view||!t->controller||!t->video||t->closed||t==activeTab||
+    // Only a video opened from the visible tab loads staged; one opened from a background tab keeps loading hidden.
+    if(!t||!t->view||!t->controller||!t->video||t->closed||t==activeTab||t->opener!=activeTab||
        !IsWindowVisible(windowHandle)||IsIconic(windowHandle))return;
     auto it=comp::views.find(t->controller);
     if(it==comp::views.end()||!it->second.visual||it->second.staged)return;
@@ -135,7 +136,8 @@ void revealPendingTab(Tab* t){
     t->pendingShow=false;Tab* from=activeTab;
     if(from&&from!=t->opener&&from!=t){
         t->controller->put_IsVisible(FALSE);
-        t->view->ExecuteScript(L"window.BiliSpace?.tabHidden?.()",nullptr);
+        // The page may still be before DOMContentLoaded (its player can start earlier), when BiliSpace does not exist yet.
+        t->view->ExecuteScript(L"window.BiliSpace?.tabHidden?window.BiliSpace.tabHidden():document.querySelectorAll('video,audio').forEach(m=>{try{m.pause()}catch{}})",nullptr);
         if(memoryPressure)tabMemoryHint(t,true);
         return;
     }
