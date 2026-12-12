@@ -695,7 +695,8 @@ void zoomStep(int dir){
     static const double steps[]{.25,.33,.5,.67,.75,.8,.9,1,1.1,1.25,1.5,1.75,2,2.5,3,4,5};double next=zoomApplied;
     if(dir>0){for(double s:steps)if(s>zoomApplied+.001){next=s;break;}}else if(dir<0){for(int i=int(std::size(steps))-1;i>=0;--i)if(steps[i]<zoomApplied-.001){next=steps[i];break;}}
     if(!dir||!(zoomBase>0)||full||pip||!activeTab||!activeTab->controller)return;
-    // Header messages run with the header's controller in scope; the zoom belongs to the visible page.
+    // Callers are the header's message handler and the host's wheel interception; whatever controller is in scope, the
+    // zoom belongs to the visible page.
     auto* scoped=controller;controller=activeTab->controller;double shown=zoomApplied;controller->get_ZoomFactor(&shown);
     manualZoom=std::clamp(next/zoomBase,.25,5.0);zoomDeferred=true;applyZoom();zoomDeferred=false;
     zoomFrom=shown;zoomTo=zoomApplied;zoomStart=GetTickCount64();zoomCtl=controller;zoomAnimating=true;controller=scoped;SetTimer(windowHandle,7770,10,nullptr);
@@ -935,9 +936,6 @@ void receive(ICoreWebView2WebMessageReceivedEventArgs* args){
         }else if(type=="page-top"){if(activeTab&&activeTab->view)activeTab->view->ExecuteScript(L"window.BiliSpace?.scrollPageTop?.()",nullptr);
         }else if(type=="feed-roll"){if(configDirty)flushConfig(); // 刚改的过滤条件要先写进页面脚本，不然换出来的一批还是按旧设置
             if(activeTab&&activeTab->view)activeTab->view->ExecuteScript(L"window.BiliSpace?.rollFeed?.()",nullptr);
-        }else if(type=="zoom-step"){
-            // Ctrl+wheel over the header zooms the page (and with it the header) in the browser's own steps.
-            zoomStep(m.value("dir",0));
         }else if(type=="news"){fetchNews();
         }else if(type=="prewarm-video"){if(config.value("homePreload",false)&&!officialVideoStyle())prewarmVideo(wide(m.value("url",std::string{})));
         }else if(type=="crash-check"){offerLastCrash();

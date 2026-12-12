@@ -73,7 +73,22 @@ test('the host zooms Ctrl+wheel over a page itself and never passes it to the pa
  assert.ok(intercept<forward.indexOf('send(target,'));
  assert.match(main,/void zoomWheel\(int delta\)\{[^}]*if\(!delta\|\|now-at<90\)return;\s*at=now;zoomStep\(delta>0\?1:-1\);/);
  assert.match(main,/void zoomStep\(int dir\)\{[\s\S]{0,600}if\(!dir\|\|!\(zoomBase>0\)\|\|full\|\|pip\|\|!activeTab\|\|!activeTab->controller\)return;/);
- assert.match(main,/type=="zoom-step"\)\{[^\n]*\n[^\n]*\n\s*zoomStep\(m\.value\("dir",0\)\);/);
+});
+
+test('only the header view can step the zoom: a script on a bilibili page cannot zoom the window by posting zoom-step',()=>{
+ const fs=require('node:fs'),main=fs.readFileSync('src/main.cpp','utf8'),header=fs.readFileSync('src/chrome56.hpp','utf8');
+ // receive() handles every page view's messages: it keeps page-zoom but must not take zoom-step.
+ const start=main.indexOf('void receive(ICoreWebView2WebMessageReceivedEventArgs* args){');
+ assert.ok(start>0);
+ const page=main.slice(start,main.indexOf('\n}\n',start));
+ assert.match(page,/type=="page-zoom"\)\{if\(webview\)/);
+ assert.match(page,/log\(std::string\("message rejected: "\)/);
+ assert.doesNotMatch(page,/zoom-step|zoomStep\(/);
+ // The header's own handler takes it before handing everything else to receive().
+ const own=header.slice(header.indexOf('void receiveFromHeaderUnchecked(ICoreWebView2WebMessageReceivedEventArgs* args){'));
+ const step=own.search(/if\(type=="zoom-step"\)\{zoomStep\(m\.value\("dir",0\)\);return;\}/);
+ assert.ok(step>0);
+ assert.ok(step<own.indexOf('receive(args);'));
 });
 
 test('short wheel inertia progresses, clamps and cancels; precision / reduced-motion remain native',()=>{

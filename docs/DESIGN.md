@@ -38,7 +38,7 @@
   - 调用原生功能：`native(type, payload)`。原生调用页面：`executeEverywhere`、`pluginsBroadcast`、`execute`。
   - 设置 `PREFS` 的默认值在 `DEFAULTS`（JS）和 main.cpp 的默认配置里两边都要加，并在原生端做范围校验，例如 `settingsZoom` 80–160、`downloadConnections` 1–512。
 - **页面缩放**：用户用 Ctrl+滚轮等方式手动设置的缩放（`manualZoom`）要在调整窗口大小、最大化、全屏、保存设置之后都保留，只有改缩放设置本身才会覆盖它。
-  - Ctrl+滚轮每格换一档，带过渡动画（`zoomStep`），全屏和小窗里不缩放。网页上的 Ctrl+滚轮由外壳在转发鼠标时直接处理：`comp::forwardMouse` 看滚轮消息自带的 `MK_CONTROL`，最多 90ms 一档，不再交给网页。所以网页不用挂阻塞式的滚轮监听，WebView2 自己的缩放也不会被触发。顶栏层照旧用自己的监听，它已经关掉了 WebView2 的缩放。
+  - Ctrl+滚轮每格换一档，带过渡动画（`zoomStep`），全屏和小窗里不缩放。网页上的 Ctrl+滚轮由外壳在转发鼠标时直接处理：`comp::forwardMouse` 看滚轮消息自带的 `MK_CONTROL`，最多 90ms 一档，不再交给网页。所以网页不用挂阻塞式的滚轮监听，WebView2 自己的缩放也不会被触发。顶栏层照旧用自己的监听发 `zoom-step`，它已经关掉了 WebView2 的缩放。原生端只在顶栏的消息处理（`chromeHost::receiveFromHeaderUnchecked`）里接 `zoom-step`，网页共用的 `receive` 不接，否则 B 站页面上的脚本自己发这条消息就能把窗口缩放到 25%–500%。
   - 不要改成「网页看到 Ctrl 按下才挂滚轮监听」：焦点在顶栏或别的窗口时，或者按下 Ctrl 时页面还没加载，网页都收不到这个按键。这时滚轮会落到 WebView2 自己的缩放上：没有动画，全屏和小窗里也照样缩放，还会被记进 `manualZoom`。也不要给网页关掉 `IsZoomControlEnabled`，那样 Ctrl+加号、减号的缩放也没了。
 - **全屏**：
   - 默认是原生的普通切换。
@@ -68,6 +68,7 @@
   - 运行时由 `nativeGuard` 拦截危险操作，例如读账号数据、浏览器密码库。
 - **顶栏层是特权视图**：任何来自网络的文字（订阅节点名、提示信息等）插入它之前都必须 `escapeHtml`。
 - **原生消息处理**：异常不能逃出 WebView2 回调，否则整个程序会退出，所以畸形消息要先拒绝。
+- **只有顶栏会发的消息只在顶栏收**：B 站网页上的任何脚本都能调用 `chrome.webview.postMessage`，所以这类消息放在 `chromeHost::receiveFromHeaderUnchecked` 里处理，不要放进所有网页共用的 `receive`（例如 `zoom-step`）。
 
 ## 4.5 反馈
 
