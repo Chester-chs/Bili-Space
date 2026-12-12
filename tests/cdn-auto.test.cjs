@@ -145,3 +145,43 @@ test('the client offers the automatic route and records an explicit choice',()=>
   assert.match(e,/saveBtrSync\(\{mode:e\.target\.value,modeChosen:true\}\)/);
   assert.match(e,/b\.mode==='mainland'&&b\.modeChosen===true\?'mainland':'auto'/);
 });
+
+// The manifest ordering hook runs at document start, before the page assigns window.__playinfo__.
+function loadOrdering({mode='auto',platform='windows'}={}){
+  const {ctx,cdn,core}=load();
+  ctx.location={hostname:'www.bilibili.com'};
+  ctx.RUNTIME={platform};ctx.GM_INITIAL={sync:JSON.stringify({enabled:true,mode,modeChosen:mode!=='auto'})};
+  ctx.root=ctx;ctx.core=core;
+  const start=src.indexOf('  function preferMeasuredAddresses(playinfo) {');
+  const end=src.indexOf('  })();',start)+'  })();'.length;
+  vm.runInContext(src.slice(start,end).replace('(function orderPlayinfoAddresses() {','(function orderPlayinfoAddresses() {'),ctx);
+  return {ctx,cdn};
+}
+const manifest=()=>({data:{quality:116,dash:{
+  video:[{id:116,bandwidth:3e6,baseUrl:rep.baseUrl,base_url:rep.baseUrl,backupUrl:rep.backupUrl.slice(),backup_url:rep.backupUrl.slice(),segment_base:{initialization:'0-1007',index_range:'1008-3511'}}],
+  audio:[{id:30280,bandwidth:1.3e5,baseUrl:rep.baseUrl.replace('30116','30280'),backupUrl:[rep.backupUrl[0].replace('30116','30280')]}]}}});
+
+test('the automatic mode puts the measured faster address of each track first, keeping every address',()=>{
+  const {ctx,cdn}=loadOrdering();
+  cdn.hostProfile().record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:20,bps:15e6});
+  cdn.hostProfile().record('upos-sz-mirrorcosov.bilivideo.com',{ttfbMs:420,bps:1e6});
+  const m=manifest(),before=JSON.stringify([m.data.dash.video[0].baseUrl,...m.data.dash.video[0].backupUrl].sort());
+  ctx.__playinfo__=m;
+  const v=ctx.__playinfo__.data.dash.video[0],a=ctx.__playinfo__.data.dash.audio[0];
+  assert.match(v.baseUrl,/akamaized/);assert.equal(v.base_url,v.baseUrl);
+  assert.match(v.backupUrl[0],/mirrorcosov/);assert.deepEqual([...v.backup_url],[...v.backupUrl]);
+  assert.equal(JSON.stringify([v.baseUrl,...v.backupUrl].sort()),before);
+  assert.match(a.baseUrl,/akamaized/);
+  // Quality, segment ranges and signatures are untouched.
+  assert.equal(ctx.__playinfo__.data.quality,116);assert.equal(v.segment_base.index_range,'1008-3511');
+  assert.ok([v.baseUrl,...v.backupUrl].every(u=>u.includes('e=x')));
+});
+
+test('without records, in fixed modes or on other platforms Bilibili keeps its own order',()=>{
+  for(const opts of [{},{mode:'mainland'},{mode:'custom'},{platform:'macos'}]){
+    const {ctx,cdn}=loadOrdering(opts);
+    if(opts.mode||opts.platform)cdn.hostProfile().record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:20,bps:15e6});
+    ctx.__playinfo__=manifest();
+    assert.match(ctx.__playinfo__.data.dash.video[0].baseUrl,/mirrorcosov/,JSON.stringify(opts));
+  }
+});

@@ -3783,6 +3783,60 @@ const chrome = (() => {
   }
   primePlayerIndex();
 
+  // In the automatic mode Bilibili's own player starts on the address measured fastest on this computer. Each track in
+  // the manifest lists its addresses (baseUrl, backupUrl); only their order changes: never the set of addresses, the
+  // quality, the codec or a signature. Nodes without a record keep Bilibili's order. The player's first requests, made
+  // before the accelerator can attach, then go to the faster node, and so does the index hint above.
+  function preferMeasuredAddresses(playinfo) {
+    const dash = playinfo?.data?.dash || playinfo?.result?.dash || playinfo?.dash;
+    const profile = root.__BILI_CDN_RESOLVER_FACTORY__?.hostProfile?.();
+    if (!dash || !profile) return 0;
+    let changed = 0;
+    const tracks = [...(dash.video || []), ...(dash.audio || []), ...[].concat(dash.dolby?.audio || [], dash.flac?.audio || [])];
+    for (const track of tracks) {
+      if (!track || typeof track !== "object") continue;
+      const baseKey = typeof track.baseUrl === "string" ? "baseUrl" : typeof track.base_url === "string" ? "base_url" : "";
+      const backupKey = Array.isArray(track.backupUrl) ? "backupUrl" : Array.isArray(track.backup_url) ? "backup_url" : "";
+      if (!baseKey || !backupKey) continue;
+      const all = [track[baseKey], ...track[backupKey]].filter((url) => typeof url === "string" && core.isBilibiliMediaUrl(url));
+      if (all.length < 2 || all.length !== 1 + track[backupKey].length) continue;
+      const bytes = Math.max(256 * 1024, Math.min(8 * 1024 * 1024, (Number(track.bandwidth) || 2e6) * 5 / 8));
+      const cost = (url) => { try { return profile.expectedMs(new URL(url).hostname.toLowerCase(), bytes); } catch (_error) { return Infinity; } };
+      const ranked = all.map((url, index) => ({ url, index, cost: cost(url) }))
+        .sort((left, right) => (left.cost === right.cost ? left.index - right.index : left.cost < right.cost ? -1 : 1));
+      if (!Number.isFinite(ranked[0].cost) || ranked[0].index === 0) continue;
+      track[baseKey] = ranked[0].url;
+      if (baseKey === "baseUrl" && typeof track.base_url === "string") track.base_url = ranked[0].url;
+      const rest = ranked.slice(1).map((item) => item.url);
+      track[backupKey] = rest;
+      if (backupKey === "backupUrl" && Array.isArray(track.backup_url)) track.backup_url = rest.slice();
+      changed += 1;
+    }
+    return changed;
+  }
+  (function orderPlayinfoAddresses() {
+    if (typeof RUNTIME === "undefined" || RUNTIME.platform !== "windows" || root.location.hostname !== "www.bilibili.com") return;
+    let prefs;
+    try {
+      const sync = typeof GM_INITIAL === "undefined" ? null : GM_INITIAL.sync;
+      prefs = core.normalizeSettings(typeof sync === "string" ? JSON.parse(sync) : sync || {});
+    } catch { return; }
+    if (!prefs.enabled || prefs.mode !== "auto") return;
+    const descriptor = Object.getOwnPropertyDescriptor(root, "__playinfo__");
+    if (descriptor && !descriptor.configurable) return;
+    let value = root.__playinfo__;
+    try { preferMeasuredAddresses(value); } catch (_error) {}
+    Object.defineProperty(root, "__playinfo__", {
+      configurable: true,
+      enumerable: true,
+      get: () => value,
+      set(next) {
+        value = next;
+        try { preferMeasuredAddresses(next); } catch (_error) {}
+      }
+    });
+  })();
+
 
   function nativeCore(video) {
     const wrapper = root.player?.__core?.(), dash = wrapper?.getCorePlayer?.();
