@@ -452,7 +452,8 @@ test('a lost device, an uncaptured error or a failing frame callback hands the p
   // Frame generation draws from the display loop; an exception there hands the picture back too.
   gpu.textureError=null;w.BiliSpace.update({fiMode:'off'});
   w.BiliSpace.update({fiMode:'rife',fiFps:120});await later();env.flushIdle();await later();
-  frame(30);await later();frame(30+1/60);
+  // 30 fps: frames are generated whether the page's display runs at 60 Hz or has not been measured yet.
+  frame(30);await later();frame(30+1/30);
   assert.equal(w.BiliSpace.enhancer().interpolating,true);
   gpu.textureError=new Error('device removed');
   await later(80);
@@ -489,22 +490,92 @@ test('enhanced output is reported only while the enhancer canvas is on screen',a
   assert.equal(env.row('增强输出'),'原生画面');
 });
 
-test('native-size and frame interpolation preserve real 1080p frames',()=>{
+test('a frame-generation cap above the refresh rate shows a source at the refresh rate as it is',async t=>{
+  const env=setup(t),{w,frame}=env;
+  installGpu(w);
+  await startEnhancer(env,{fiMode:'rife',fiFps:120});
+  // The display loop measures the screen first (jsdom draws at 60 Hz): 60 fps content has no room for generated frames.
+  await later(250);
+  frame(30);frame(30+1/60);frame(30+2/60);
+  assert.equal(w.BiliSpace.enhancer().interpolating,false);
+  // 24 fps content on the same screen still gets generated frames.
+  frame(30+2/60+1/24);
+  assert.equal(w.BiliSpace.enhancer().interpolating,true);
+});
+
+
+// VideoEnhancer.prototype on its own, as the page defines it.
+function enhancerLibrary(prefs){
   const source=require('node:fs').readFileSync('assets/enhance.js','utf8');
-  const start=source.indexOf('class VideoEnhancer {');
-  const end=source.indexOf('function updateStatus()',start);
-  const context={PREFS:{fiFps:120,srMode:'quality',srScale:2},devicePixelRatio:1,
-    requestAnimationFrame(){},document:{hidden:false}};
-  const library=require('node:vm').runInNewContext(source.slice(start,end)+';VideoEnhancer.prototype',context);
+  const start=source.indexOf('class VideoEnhancer {'),end=source.indexOf('function updateStatus()',start);
+  const context={PREFS:{fiFps:60,srMode:'quality',srScale:2,...prefs},devicePixelRatio:1,requestAnimationFrame(){},document:{hidden:false}};
+  return require('node:vm').runInNewContext(source.slice(start,end)+';VideoEnhancer.prototype',context);
+}
+
+test('native size keeps 1080p sources as they are and upscales smaller ones to the player',()=>{
+  const library=enhancerLibrary({fiFps:120});
   const video={videoWidth:1920,videoHeight:1080,playbackRate:1,getBoundingClientRect:()=>({width:1920,height:1080})};
   assert.equal(library.plan.call({sr:true,video}).upscale,false);
   video.videoWidth=1280;video.videoHeight=720;
   const up=library.plan.call({sr:true,video});
   assert.equal(up.upscale,true);assert.equal(up.outW,1920);assert.equal(up.outH,1080);
-  const output=[];
-  const frame={video,current:2,slots:[0,1/60,2/60].map(media=>({media})),history:3,interpolating:true,
-    clockOffset:-.001,present(phase){output.push(phase)}};
-  for(const t of [26,34.34,42.68,51.02])library.onDisplay.call(frame,t);
-  assert.ok(output.some(t=>t===0||t===1));
-  assert.ok(output.includes(.5));
+});
+
+// Runs frame generation for `seconds` on a display refreshing at `hz` with a `fps` source, delivering source frames into the
+// three slots as onFrame does (the player's clock is media = display time × rate + offset). Returns each drawn output after
+// the first half second: its phase, its position in source frames, and the exact position its display time asks for.
+function cadence({fps,hz,cap,rate=1,offset=0,seconds=4}){
+  const library=enhancerLibrary({fiFps:cap}),frame=1/fps,refresh=1000/hz,out=[];
+  const e=Object.assign(Object.create(library),{video:{playbackRate:rate,paused:false},current:-1,slots:[{},{},{}],history:0,interpolating:true,clockOffset:offset,
+    present(phase,pair){const b=this.slots[pair],a=this.slots[(pair+2)%3];out.push({phase,at:(a.media+phase*(b.media-a.media))/frame,exact:this.exact,real:phase===0||phase===1});},
+    fail(message){throw Error(message);}});
+  let next=0;
+  for(let k=0;k*refresh<seconds*1000;k++){
+    const now=1000+k*refresh,media=now*rate/1000+offset;
+    for(;next*frame<=media;next++){
+      if(e.current>=0){(e.sourceGaps||(e.sourceGaps=[])).push(frame);if(e.sourceGaps.length>9)e.sourceGaps.shift();}
+      e.current=e.current<0?0:(e.current+1)%3;e.slots[e.current]={media:next*frame};e.history=Math.min(3,e.history+1);
+    }
+    e.exact=media/frame-1.5;
+    e.onDisplay(now);
+  }
+  const settled=out.slice(Math.ceil(out.length/(seconds*2)));
+  return {out:settled,steps:settled.slice(1).map((o,i)=>o.at-settled[i].at)};
+}
+
+test('frame generation advances evenly when a source frame is not a whole number of outputs',()=>{
+  // 25 fps at 60 Hz is 2.4 outputs per frame; 25 or 30 fps at 120/144 is 4.8 or 5.76. A phase rounded to 1/round(ratio)
+  // made steps of 1/2, 1/2, 1/2, 1/2, 0 (a repeated picture). Generated frames keep the exact time phase; only an output
+  // within a tenth of a step of a real frame shows that frame.
+  // [source fps, display Hz, cap, outputs per second] — a 60 cap on a 144 Hz display draws every other refresh.
+  for(const [fps,hz,cap,rate] of [[25,60,60,60],[25,120,120,120],[30,144,144,144],[29.97,144,144,144],[25,144,144,144],[30,144,60,72],[25,60,144,60]]){
+    const {out,steps}=cadence({fps,hz,cap,offset:.0123}),step=fps/rate,label=`${fps} fps at ${hz} Hz, cap ${cap}`;
+    for(const s of steps)assert.ok(Math.abs(s-step)<step*.1+1e-9,`${label}: step ${s} instead of ${step}`);
+    for(const o of out){
+      if(o.real)assert.ok(Math.abs(o.at-o.exact)<step*.1,`${label}: real frame shown ${o.exact-o.at} frames off`);
+      else assert.ok(Math.abs(o.at-o.exact)<1e-9,`${label}: generated frame at ${o.at} instead of ${o.exact}`);
+    }
+    assert.ok(out.some(o=>!o.real));
+  }
+});
+
+test('frame generation keeps whole-number cadences on real frames without uneven steps',()=>{
+  // 24 fps at 60 Hz is 5 outputs per 2 frames, 30 at 120 is 4 per frame, 60 at 120 is 2. The outputs keep one constant
+  // shift (under half an output), so every few outputs one is exactly a real frame and the steps between them stay equal,
+  // whatever fraction of an output the player's clock is offset by (24 fps at 120 used to round half-way phases both ways).
+  const cases=[[24,60,60,5],[23.976,59.94,60,5],[30,120,120,4],[24,120,120,5],[60,120,120,2],[24,144,144,6],[24,60,120,5],[24,60,144,5]];
+  for(const [fps,hz,cap,period] of cases)for(const offset of [0,.0021,.0083,.0125,.0205]){
+    const {out,steps}=cadence({fps,hz,cap,offset}),step=(1000/hz)/(1000/fps),label=`${fps} fps at ${hz} Hz, cap ${cap}, offset ${offset}`;
+    for(const s of steps)assert.ok(Math.abs(s-step)<1e-6,`${label}: step ${s} instead of ${step}`);
+    for(const o of out)assert.ok(Math.abs(o.at-o.exact)<=step/2+1e-9,`${label}: drawn ${o.at-o.exact} frames from its time`);
+    const real=out.flatMap((o,i)=>o.real?[i]:[]);
+    assert.ok(real.length>=Math.floor(out.length/period)-1,`${label}: ${real.length} real frames in ${out.length} outputs`);
+    assert.ok(real.slice(1).every((n,i)=>n-real[i]===period),`${label}: real frames every ${period} outputs`);
+  }
+  // 29.97 fps at 120 Hz is 4.004 outputs per frame: the lattice slips by one output every few seconds, as a display
+  // showing it natively does, and is even in between.
+  const {out,steps}=cadence({fps:29.97,hz:120,cap:120,offset:.004,seconds:12}),step=29.97/120;
+  const uneven=steps.filter(s=>Math.abs(s-step)>.002);
+  assert.ok(uneven.length<=2&&uneven.every(s=>Math.abs(s-step)<step+.002),`29.97 fps at 120 Hz: ${uneven}`);
+  assert.ok(out.filter(o=>o.real).length>out.length/4-3);
 });

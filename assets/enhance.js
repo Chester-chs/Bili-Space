@@ -4725,11 +4725,14 @@ class VideoEnhancer {
         const next=this.current<0?0:(this.current+1)%3,slot=this.slots[next],media=meta?.mediaTime??this.video.currentTime,shown=meta?.expectedDisplayTime??now;
         // Seeking, a stall or a backwards jump starts a fresh pair instead of generating frames across the gap.
         const previous=this.current<0?null:this.slots[this.current],gap=previous?media-previous.media:0;
-        if(!previous||gap<=0||gap>.25||this.video.seeking)this.history=0;
+        if(!previous||gap<=0||gap>.25||this.video.seeking){this.history=0;this.anchor=null;}
+        else if(gap<.12){(this.sourceGaps||(this.sourceGaps=[])).push(gap);if(this.sourceGaps.length>9)this.sourceGaps.shift();}
         d.queue.copyExternalImageToTexture({source:this.video},{texture:slot.src},[plan.w,plan.h]);
         const encoder=d.createCommandEncoder();
         if(plan.upscale){if(slot.anime)slot.anime.pass(encoder);else{const pass=encoder.beginRenderPass({colorAttachments:[{view:slot.up.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});pass.setPipeline(this.generalPipeline);pass.setBindGroup(0,slot.general);pass.draw(3);pass.end();}}
-        const interpolate=this.fi&&this.history>0&&gap>0&&gap<.12&&gap*(Number(PREFS.fiFps)||60)>(this.video.playbackRate||1)*1.1;
+        // Frames are generated only when the screen really shows more outputs than the source has frames: a 120 cap on a
+        // 60 Hz display shows 60 fps content as it is.
+        const interpolate=this.fi&&this.history>0&&gap>0&&gap<.12&&gap*1000/this.outputInterval()>(this.video.playbackRate||1)*1.1;
         if(interpolate){const groups=this.motionGroups[next];
           const c=encoder.beginComputePass();c.setPipeline(this.coarsePipeline);c.setBindGroup(0,groups.coarse);c.dispatchWorkgroups(Math.ceil(this.coarse.width/8),Math.ceil(this.coarse.height/8));
           c.setPipeline(this.finePipeline);c.setBindGroup(0,groups.fine);c.dispatchWorkgroups(Math.ceil(this.field.width/8),Math.ceil(this.field.height/8));c.end();}
@@ -4746,6 +4749,9 @@ class VideoEnhancer {
   }
   onDisplay(now){
     if(this.stopped)return;this.raf=requestAnimationFrame(this.onDisplay);
+    // The display's refresh interval: the median spacing of recent callbacks, measured whether or not frames are generated.
+    const since=now-this.lastDisplay;this.lastDisplay=now;
+    if(since>1&&since<100){(this.refreshes||(this.refreshes=[])).push(since);if(this.refreshes.length>15)this.refreshes.shift();}
     if(!this.interpolating||this.current<0||this.video.paused||document.hidden)return;
     try{
       // Cap at the chosen rate: on a fast display some refreshes are skipped evenly.
@@ -4753,15 +4759,39 @@ class VideoEnhancer {
       if(this.history<2){this.present(1,this.current);return;}
       const newest=this.current,b=this.slots[newest],a=this.slots[(newest+2)%3],dur=b.media-a.media;
       if(!(dur>.002&&dur<.12)){this.present(1,newest);return;}
-      const target=now*(this.video.playbackRate||1)/1000+(this.clockOffset||0)-1.5*dur;
+      const rate=this.video.playbackRate||1,target=now*rate/1000+(this.clockOffset||0)-1.5*dur;
       let pair=newest;if(target<a.media&&this.history>=3)pair=(newest+2)%3;
-      const nb=this.slots[pair],na=this.slots[(pair+2)%3];
-      const phase=Math.max(0,Math.min(1,(target-na.media)/Math.max(.001,nb.media-na.media)));
-      // At 60→120 a small clock offset used to interpolate *every* output, including the real frames.
-      const steps=Math.max(1,Math.round((nb.media-na.media)*1000/(cap*(this.video.playbackRate||1))));
-      this.present(Math.round(phase*steps)/steps,pair);
+      const nb=this.slots[pair],na=this.slots[(pair+2)%3],span=Math.max(.001,nb.media-na.media);
+      this.present(this.phaseAt((target-na.media)/span,span,this.outputInterval()*rate/1000),pair);
     }catch(e){this.fail(e?.message||String(e));}
   }
+  // Time between drawn outputs: the measured refresh, or the whole number of refreshes the cap rule in onDisplay waits for.
+  // The cap itself until the display has been measured.
+  outputInterval(){
+    const cap=1000/(Number(PREFS.fiFps)||60),refresh=VideoEnhancer.median(this.refreshes);
+    return refresh?refresh*Math.max(1,Math.ceil(cap*.8/refresh-.01)):cap;
+  }
+  // The phase to draw between two real frames, given the unclamped time phase `raw`, the pair's media span and the media
+  // time one output covers (`step`). Every output advances by the same step, so motion stays even whatever the ratio of
+  // output to source rate. When that ratio is a small whole-number fraction (60→120 and 30→120 are 2 and 4 outputs per
+  // frame, 24→60 is 5 outputs per 2 frames), outputs are held on that lattice: one constant time shift of under half an
+  // output puts every few outputs exactly on a real frame, which is then drawn unmodified, and the in-between outputs stay
+  // evenly spaced. Other ratios (25 or 30 fps at 144, 25 at 120) keep the exact time phase; an output within a tenth of a
+  // step of a real frame shows that frame.
+  phaseAt(raw,span,step){
+    const frame=VideoEnhancer.median(this.sourceGaps)||span,ratio=frame/step;
+    let per=0;for(const q of [1,2]){const p=Math.round(ratio*q);if(p>=2&&Math.abs(ratio*q/p-1)<=.005){per=p;break;}}
+    if(per!==this.lattice){this.lattice=per;this.anchor=null;}
+    if(!per){const phase=Math.max(0,Math.min(1,raw)),real=Math.round(phase);return Math.abs(phase-real)<.1*step/span?real:phase;}
+    // Lattice units in this pair (twice as many when the player dropped the frame between the two).
+    const units=per*Math.max(1,Math.round(span/frame)),at=raw*units;
+    let whole=Math.round(at+(this.anchor??0));
+    // The shift stays put while the clocks agree; it moves only when they have drifted a quarter unit off the lattice
+    // (29.97 fps at 120 slips one output every few seconds, like a display showing it natively).
+    if(this.anchor==null||Math.abs(at+this.anchor-whole)>.25){this.anchor=Math.round(at)-at;whole=Math.round(at);}
+    return Math.max(0,Math.min(1,whole/units));
+  }
+  static median(list){if(!list?.length)return 0;const sorted=[...list].sort((x,y)=>x-y);return sorted[sorted.length>>1];}
   present(phase,pair=this.current){
     const d=this.device,plan=this.plan_;if(!plan||this.current<0)return;
     d.queue.writeBuffer(this.presentUniform,0,new Float32Array([plan.w,plan.h,phase,this.fi&&this.history>1?1:0]));
