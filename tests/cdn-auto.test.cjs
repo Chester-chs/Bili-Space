@@ -139,6 +139,27 @@ test('without any record the automatic probe races at most three nodes',async()=
   assert.ok(probes.some(c=>c.host==='upos-sz-mirrorcosov.bilivideo.com'));
 });
 
+test('while a video opens, only the automatic route leaves a recently measured fast node to the player',()=>{
+  assert.match(src,/if \(owner\.opening\(\) && owner\.nativeOpening\(url, range\)\) return null;/);
+  const body=src.slice(src.indexOf('nativeOpening(url, range) {'),src.indexOf('nativeOpening(url, range) {')+900);
+  assert.match(body,/settings\(\)\.mode !== "auto"\) return false;/);
+  assert.match(body,/profile\.confidence\(host\) < 0\.89\) return false;/);
+  assert.match(body,/own <= Math\.max\(best \* 1\.5, best \+ 150\)/);
+  // The opening race from 0.99.0 stays for every other case.
+  assert.match(src,/if \(!plan\.owner\.opening\(\)\) return splitDownload\(plan, signal, progress\);/);
+});
+
+test('the profile picks the node a request may be left to: recent, and close to the best measured one',()=>{
+  const {cdn}=load();
+  const profile=cdn.hostProfile();
+  profile.record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:30,bps:8e6});
+  profile.record('upos-sz-mirrorcosov.bilivideo.com',{ttfbMs:420,bps:0.8e6});
+  const pick=(host,bytes)=>{const own=profile.expectedMs(host,bytes),best=Math.min(...profile.top(3).map(h=>profile.expectedMs(h,bytes)));return profile.confidence(host)>=0.89&&Number.isFinite(own)&&own<=Math.max(best*1.5,best+150);};
+  assert.equal(pick('upos-hz-mirrorakam.akamaized.net',2_000_000),true);
+  assert.equal(pick('upos-sz-mirrorcosov.bilivideo.com',2_000_000),false);
+  assert.equal(pick('upos-sz-mirroraliov.bilivideo.com',2_000_000),false,'an unmeasured node keeps the race');
+});
+
 test('the client offers the automatic route and records an explicit choice',()=>{
   const e=fs.readFileSync('assets/enhance.js','utf8');
   assert.match(e,/\['auto','自动 · 按实测最快'\]/);

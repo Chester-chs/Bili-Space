@@ -4055,6 +4055,11 @@ const chrome = (() => {
     if (!range || !Number.isSafeInteger(range.length)) return null;
     const track = owner.track(url);
     if (!track || !owner.sampleQuality()) return null;
+    // The automatic route lists the node this computer measured fastest first in the manifest. While the video opens,
+    // the player's own request to such a node, on a connection it already warmed with the index, is left alone: it beat
+    // both the split download and the race below in paired tests from the UK. A node without a recent measurement keeps
+    // the race, so a slow or distant default address is still covered.
+    if (owner.opening() && owner.nativeOpening(url, range)) return null;
     if (nativeSwitchPending()) owner.nativeSwitchRequest();
     return { owner, url, range, track };
   }
@@ -4395,6 +4400,17 @@ const chrome = (() => {
     const owner = {
       disposed: false, jobs, settings, sampleQuality,
       opening: () => !begun && performance.now() - openedAt < 8000,
+      nativeOpening(url, range) {
+        if (typeof RUNTIME === "undefined" || RUNTIME.platform !== "windows" || settings().mode !== "auto") return false;
+        const profile = resolvers?.hostProfile?.();
+        let host = "";
+        try { host = new URL(url).hostname.toLowerCase(); } catch (_error) { return false; }
+        // Measured within about the last hour (the record halves its weight every six hours).
+        if (!profile || profile.confidence(host) < 0.89) return false;
+        const own = profile.expectedMs(host, range.length);
+        const best = Math.min(...profile.top(3).map(other => profile.expectedMs(other, range.length)));
+        return Number.isFinite(own) && own <= Math.max(best * 1.5, best + 150);
+      },
       track: url => tracks.find(track => urls(track.representation).some(candidate => pathOf(candidate) === pathOf(url))) || null,
       resolver(url, track) {
         const parsed = new URL(url), key = parsed.pathname + parsed.search;
