@@ -128,6 +128,8 @@ test('home page records its channel buttons once, strips queries and leaves fore
     // 300 像素以下的（游戏）不记；去处去掉参数；直播不是允许的去处，画但不能点；javascript: 地址永远不会出现
     assert.deepEqual(m.items.filter(i=>i.k==='link').map(i=>[i.t,i.href]),[['动态','https://t.bilibili.com/'],['番剧','https://www.bilibili.com/anime/'],['直播',undefined],['恶意',undefined]]);
     assert.ok(!JSON.stringify(m).includes('javascript')&&!JSON.stringify(m).includes('spm_id_from'));
+    // 频道记录里只有链接和彩色底：原生端对频道只收这两种（窗口按钮、纯文字只属于顶栏）
+    assert.ok(m.items.every(i=>i.k==='link'||i.k==='box'));
     // 大图标频道的彩色圆底紧跟在它的链接后面，圆角按百分比换算
     const icon=m.items.findIndex(i=>i.k==='box');assert.equal(m.items[icon-1].t,'动态');assert.deepEqual(m.items[icon],{k:'box',x:141,y:88,w:35,h:35,bg:'rgba(255,106,33,1)',rad:16});
     const anime=m.items.find(i=>i.t==='番剧');assert.deepEqual([anime.x,anime.y,anime.w,anime.h,anime.bg,anime.rad,anime.c],[308,96,85,35,'rgba(41,41,46,1)',6,'rgba(230,230,235,1)']);

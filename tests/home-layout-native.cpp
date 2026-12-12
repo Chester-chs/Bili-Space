@@ -40,6 +40,14 @@ json header(){
         json{{"k","close"},{"x",1835},{"y",15},{"w",31},{"h",39}}
     })}};
 }
+// 首页量出来的频道按钮：只有链接和大图标频道的彩色圆底
+json channels(){
+    return json{{"part","channels"},{"v",1},{"w",1920},{"h",1047},{"dpr",1.1},{"theme","dark"},{"lang","zh-CN"},{"ui",1},{"page","#161618"},{"items",json::array({
+        json{{"k","link"},{"x",135},{"y",88},{"w",45},{"h",70},{"t","动态"},{"tx",143},{"ty",150},{"c","rgba(230,230,235,1)"},{"fs",13},{"href","https://t.bilibili.com/"}},
+        json{{"k","box"},{"x",141},{"y",88},{"w",35},{"h",35},{"bg","rgba(255,106,33,1)"},{"rad",16}},
+        json{{"k","link"},{"x",308},{"y",96},{"w",85},{"h",35},{"t","番剧"},{"tx",332},{"ty",119},{"c","rgba(230,230,235,1)"},{"fs",14},{"bg","rgba(41,41,46,1)"},{"rad",6},{"href","https://www.bilibili.com/anime/"}}
+    })}};
+}
 bool accepts(const json& j,bool isHeader=true){Part p;return part(j,isHeader,p);}
 json with(json j,size_t index,const char* key,const json& value){j["items"][index][key]=value;return j;}
 json without(json j,size_t index,const char* key){j["items"][index].erase(key);return j;}
@@ -79,7 +87,17 @@ int wmain(){
     // 整条：版本、尺寸、主题、语言
     {auto j=base;j["v"]=2;assert(!accepts(j));j=base;j["theme"]="sepia";assert(!accepts(j));j=base;j["lang"]="xx";assert(!accepts(j));j=base;j["w"]=199;assert(!accepts(j));j=base;j["dpr"]=0;assert(!accepts(j));j=base;j["items"]="x";assert(!accepts(j));}
     // 频道：页面底色必须有，而且不透明
-    {auto channels=base;channels["part"]="channels";channels["page"]="#161618";assert(accepts(channels,false));channels["page"]="rgba(22,22,24,0.5)";assert(!accepts(channels,false));channels.erase("page");assert(!accepts(channels,false));}
+    {auto c=channels();assert(accepts(c,false));c["page"]="rgba(22,22,24,0.5)";assert(!accepts(c,false));c.erase("page");assert(!accepts(c,false));}
+    // 频道里只能有链接和彩色底：窗口按钮和纯文字（只有顶栏才有）整条不收，盖满窗口的「关闭」也一样；同样的项顶栏照收
+    {const auto c=channels();
+     for(const char* kind:{"min","max","close"}){
+         const json cover{{"k",kind},{"x",0},{"y",0},{"w",1920},{"h",1047}};
+         auto j=c;j["items"].push_back(cover);assert(!accepts(j,false));
+         auto h=base;h["items"].push_back(cover);assert(accepts(h,true));
+     }
+     auto j=c;j["items"].push_back(base["items"][1]);assert(!accepts(j,false));
+     assert(!accepts(with(c,1,"k","close"),false));
+     auto asChannels=base;asChannels["page"]="#161618";assert(!accepts(asChannels,false));}
     // 存盘再读回来完全一样，比对算一致
     {Part a;assert(part(base,true,a));a.ctx={1920,1047,106,100,1100,"dark","zh-CN","0123456789abcdef"};const auto saved=serialize(a);
      Part b;assert(part(saved,true,b));assert(context(saved.at("ctx"),b.ctx));assert(serialize(b).dump()==saved.dump());assert(sameLayout(a,b));

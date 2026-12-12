@@ -65,11 +65,14 @@ bool address(const json& v,std::wstring& out){
     if(s!="https://www.bilibili.com/#swipe"&&(!std::regex_match(s,site)||s.find("//",8)!=std::string::npos||s.find("..")!=std::string::npos))return false;
     out=wide(s);return !out.empty()&&trusted(out);
 }
-bool item(const json& j,const Part& p,Item& it){
+bool item(const json& j,const Part& p,bool header,Item& it){
     if(!j.is_object())return false;
     const auto* kind=str(j,"k");if(!kind)return false;
     const auto at=std::find_if(std::begin(kindNames),std::end(kindNames),[&](const char* name){return *kind==name;});if(at==std::end(kindNames))return false;
     it.kind=Kind(at-std::begin(kindNames));
+    // 频道记录里只有链接和图标的彩色底（measureHomeChannels 只发这两种）；窗口按钮和纯文字只属于顶栏。不然首页上的脚本
+    // 伪造一条盖满窗口的「关闭」频道项，下次启动时点窗口里哪里都会关掉窗口。
+    if(!header&&it.kind!=Kind::link&&it.kind!=Kind::box)return false;
     int x=0,y=0,w=0,h=0;
     if(!integer(j,"x",0,p.w,x)||!integer(j,"y",0,p.h,y)||!integer(j,"w",1,p.w,w)||!integer(j,"h",1,p.h,h)||x+w>p.w+2||y+h>p.h+2)return false;
     it.r={x,y,x+w,y+h};
@@ -108,7 +111,7 @@ bool part(const json& j,bool header,Part& p){
     if(!header){if(!j.contains("page")||!color(j.at("page"),p.page)||p.page.a!=255)return false;p.hasPage=true;}
     const auto list=j.find("items");if(list==j.end()||!list->is_array()||list->size()>maxItems)return false;
     p.items.clear();p.items.reserve(list->size());
-    for(const auto& entry:*list){Item it;if(!item(entry,p,it))return false;p.items.push_back(std::move(it));}
+    for(const auto& entry:*list){Item it;if(!item(entry,p,header,it))return false;p.items.push_back(std::move(it));}
     // 顶栏总得有能点的导航
     if(header&&std::none_of(p.items.begin(),p.items.end(),[](const Item& it){return it.kind==Kind::link&&!it.href.empty();}))return false;
     p.valid=true;return true;
