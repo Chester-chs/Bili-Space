@@ -13,7 +13,7 @@
 // 安全：记录来自网页，一律按不可信输入严格校验（见 home_layout.hpp）。不记录账号头像、昵称、历史和推荐内容。
 #include "home_layout.hpp"
 namespace homeStart {
-constexpr UINT_PTR timeout=7789,headerWait=7785,contentWait=7786,fadeDone=7787,pageFallback=7788;
+constexpr UINT_PTR timeout=7789,headerWait=7785,contentWait=7786,fadeDone=7787,pageFallback=7788,saveTimer=7784;
 
 // ---- 窗口现在的样子 ----
 UINT windowDpi(){using Dpi=UINT(WINAPI*)(HWND);static const auto get=reinterpret_cast<Dpi>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));return get?get(windowHandle):96;}
@@ -52,6 +52,11 @@ void persist(){
         if(!MoveFileExW(temp.c_str(),storeFile().c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))log("home layout: save failed "+std::to_string(GetLastError()));
     }catch(...){log("home layout: save failed");}
 }
+// 记录先放在内存里，2 秒内没有新的才写一次盘（新记录重新计时）。首页上的脚本也能发 home-layout，不能让它每发一条就在界面线程上
+// 同步替换一次文件；网页刚打开那几秒布局还在变，也只写最后一份。退出和关机时没写的马上写。
+bool unsaved=false;
+void saveNow(){KillTimer(windowHandle,saveTimer);if(!unsaved)return;unsaved=false;persist();}
+void saveSoon(){unsaved=true;if(!SetTimer(windowHandle,saveTimer,2000,nullptr))saveNow();}
 
 // ---- 本地绘制的状态 ----
 struct Hit{RECT bounds{};int part=0;size_t index=0;std::wstring url;UINT action=0;};
@@ -188,7 +193,7 @@ void accept(const json& m,const std::wstring& uri){
     arrived(header,p);
     load();auto& slot=stored[header?0:1];
     if(slot.valid&&serialize(slot).dump()==serialize(p).dump())return;
-    slot=std::move(p);persist();
+    slot=std::move(p);saveSoon();
 }
 
 // ---- 绘制 ----

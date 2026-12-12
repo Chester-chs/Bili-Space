@@ -190,6 +190,24 @@ test('native side validates the recording before it is stored or drawn',()=>{
   assert.match(startup,/size>256\*1024/);assert.match(startup,/part\(\*at,i==0,p\)&&at->contains\("ctx"\)&&context\(at->at\("ctx"\),p\.ctx\)/);
 });
 
+test('a new recording is written to disk once it settles, not on every message',()=>{
+  // 首页上的脚本也能发 home-layout：不同的记录先放在内存里，2 秒内没有新的才写一次（新记录重新计时），界面线程上不会每条都替换一次文件
+  const accept=startup.slice(startup.indexOf('void accept('),startup.indexOf('// ---- 绘制 ----'));
+  assert.match(accept,/if\(slot\.valid&&serialize\(slot\)\.dump\(\)==serialize\(p\)\.dump\(\)\)return;\s*slot=std::move\(p\);saveSoon\(\);\s*\}\s*$/);
+  assert.doesNotMatch(accept,/persist\(/);
+  assert.match(startup,/void saveSoon\(\)\{unsaved=true;if\(!SetTimer\(windowHandle,saveTimer,2000,nullptr\)\)saveNow\(\);\}/);
+  assert.match(startup,/void saveNow\(\)\{KillTimer\(windowHandle,saveTimer\);if\(!unsaved\)return;unsaved=false;persist\(\);\}/);
+  // 计时器在本地导航结束以后也要照常响（平时就在记录），所以不归 homeStart::timer 管，也不在 finish 里停掉；它的编号别处没用
+  assert.match(startup,/constexpr UINT_PTR [^;]*\bsaveTimer=7784;/);
+  const ids=fs.readdirSync('src').filter(f=>/\.(?:cpp|hpp)$/.test(f)).flatMap(f=>[...fs.readFileSync('src/'+f,'utf8').matchAll(/\b7784\b/g)]);
+  assert.equal(ids.length,1);
+  assert.doesNotMatch(startup.slice(startup.indexOf('void finish('),startup.indexOf('void dismiss(')),/saveTimer/);
+  assert.match(main,/case WM_TIMER:[^\n]*if\(wp==homeStart::saveTimer\)\{homeStart::saveNow\(\);return 0;\}/);
+  // 退出、关机时还没写的马上写
+  assert.match(main,/case WM_QUERYENDSESSION:savePendingConfig\(\);homeStart::saveNow\(\);/);
+  assert.match(main,/case WM_DESTROY:[^\n]*\n[^\n]*savePendingConfig\(\);homeStart::saveNow\(\);/);
+});
+
 test('replay only when the window matches the recording, otherwise the old start page path',()=>{
   const start=main.indexOf('homeStart::begin(resumeUrl.empty())');
   assert.ok(start>0&&start<main.indexOf('ShowWindow(windowHandle,restoreWindow()'));
