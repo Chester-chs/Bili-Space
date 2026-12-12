@@ -81,3 +81,33 @@ test('an id change alone can turn a reused card into a slide ad and back', async
   assert.equal(old.dataset.bsAd, undefined);
   assert.notEqual(w.getComputedStyle(old).display, 'none');
 });
+
+test('a card appended while uploader fans are being looked up is checked once that lookup ends', async t => {
+  const lookups = new Map();
+  const fetchImpl = async url => {
+    const mid = String(url).match(/relation\/stat\?vmid=(\d+)/)?.[1];
+    if (mid) await new Promise(resolve => lookups.set(mid, resolve));
+    return {ok:true, json:async () => mid ? {code:0, data:{follower:50}} : {code:-101, data:{isLogin:false}}};
+  };
+  const a = app({fetchImpl, config:{hideAds:true, experimentalControlsV1:true, feedMinFans:1000},
+    html:`<body><div id="i_cecream"><main class="bili-feed4-layout"><div class="feed2">
+      <div class="feed-list">${card(101)}</div>
+    </div></main></div></body>`});
+  t.after(a.close);
+  // Poll instead of fixed waits: the full suite runs files in parallel.
+  const until = async (check, what) => {
+    for (const end = Date.now() + 10000; !check(); await new Promise(resolve => setTimeout(resolve, 20)))
+      if (Date.now() > end) assert.fail('timed out waiting for '+what);
+  };
+  const list = a.w.document.querySelector('.feed-list'), first = list.firstElementChild;
+  await until(() => lookups.has('101'), 'the first lookup');
+  list.insertAdjacentHTML('beforeend', card(202));
+  const added = list.lastElementChild;
+  await until(() => added.dataset.bsFeed === 'card', 'the appended card');
+  assert.equal(lookups.has('202'), false);
+  lookups.get('101')();
+  await until(() => lookups.has('202'), 'the second lookup');
+  lookups.get('202')();
+  await until(() => added.dataset.bsFiltered === 'fans', 'the appended card to be filtered');
+  assert.equal(first.dataset.bsFiltered, 'fans');
+});

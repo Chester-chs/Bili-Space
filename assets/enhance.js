@@ -614,17 +614,18 @@ function readFeedCard(card){
     mid:Number(owner?.getAttribute('href').match(/space\.bilibili\.com\/(\d+)/)?.[1])||0,play:bvid&&stats?feedFilter.number(stats):null,duration:feedFilter.seconds(text('.bili-video-card__stats__duration')),
     followed:/已关注/.test(text('.bili-video-card__info--icon-text'))};
 }
-let askingCardFans=false;
+// 追加卡片时只把新卡片交进来：粉丝数还在查的时候，后面几批里待定的卡片也记下来，查完一起再看一遍
+let askingCardFans=false;const cardsAwaitingFans=new Set();
 function filterHomeCards(cards){
   if(typeof feedFilter==='undefined')return;
   const active=feedFilter.active(),badge=PREFS.watchedBadge!==false,watched=badge||active?feedFilter.watched():{},unknown=[];
   for(const card of cards){
     const item=active||badge?readFeedCard(card):null,why=item&&active?feedFilter.reason(item,{at:watched}):'';
-    if(why==='pending')unknown.push(item.mid);
+    if(why==='pending'){unknown.push(item.mid);cardsAwaitingFans.add(card);}else cardsAwaitingFans.delete(card);
     if(why&&why!=='pending')setData(card,'bsFiltered',why);else if(card.dataset.bsFiltered)delete card.dataset.bsFiltered;
     if(badge&&item?.bvid&&watched[item.bvid])setData(card,'bsSeen','true');else if(card.dataset.bsSeen)delete card.dataset.bsSeen;
   }
-  if(unknown.length&&!askingCardFans){askingCardFans=true;feedFilter.learnFans(unknown).finally(()=>{askingCardFans=false;filterHomeCards(cards.filter(c=>c.isConnected));});}
+  if(unknown.length&&!askingCardFans){askingCardFans=true;feedFilter.learnFans(unknown).finally(()=>{askingCardFans=false;const again=[...cardsAwaitingFans].filter(c=>c.isConnected);cardsAwaitingFans.clear();filterHomeCards(again);});}
 }
 // 看过的标准：看了一分钟，或者看了一半。登录后顺便把历史记录里最近的也算上（手机上看过的）。
 function watchWatched(){
