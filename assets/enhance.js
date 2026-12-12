@@ -4631,8 +4631,13 @@ class VideoEnhancer {
     // 重建期间先露出原视频，新画布画好第一帧再盖上。
     this.onReset=()=>{if(this.stopped)return;this.conceal();setTimeout(()=>{if(!this.stopped&&gpu===this)startEnhancer();},0);};video.addEventListener('emptied',this.onReset);
     // Pausing between generated frames would leave an in-between picture on screen; show the real frame instead.
-    this.onPause=()=>{if(this.stopped||!this.interpolating||this.current<0)return;try{this.present(1);}catch(e){this.fail(e?.message||String(e));}};
+    this.onPause=()=>{if(this.stopped)return;
+      if(this.interpolating&&this.current>=0){try{this.present(1);}catch(e){this.fail(e?.message||String(e));return;}}this.resync();};
     video.addEventListener('pause',this.onPause);
+    // Pausing, a stall and a new speed move the player's clock against the display's, by the pause or by the time played
+    // times the change in speed: the mapping starts afresh on each, and again on play, since a frame delivered while paused
+    // (a seek) was timed against a stopped clock.
+    this.resync=this.resync.bind(this);for(const type of ['play','playing','ratechange'])video.addEventListener(type,this.resync);
     this.begin=()=>{if(this.started||this.stopped)return;this.started=true;this.start().catch(e=>this.fail(e?.message||String(e)));};
     // The player delivers a real frame first. A video that has only just started keeps its first second to itself; one
     // that has been playing for a while (settings changed, original size left) starts at the next idle moment.
@@ -4802,6 +4807,10 @@ class VideoEnhancer {
     if(this.anchor==null||Math.abs(at+this.anchor-whole)>.25){this.anchor=Math.round(at)-at;whole=Math.round(at);}
     return Math.max(0,Math.min(1,whole/units));
   }
+  // The next source frame starts a fresh pair and takes the clock offset as it is, as after a seek. Easing the old offset in
+  // took seconds without generated frames: about three after a ten-second pause, and after a speed change the offset is off
+  // by the whole time played times the change.
+  resync(){this.history=0;this.anchor=null;this.clockOffset=null;}
   static median(list){if(!list?.length)return 0;const sorted=[...list].sort((x,y)=>x-y);return sorted[sorted.length>>1];}
   // The steady spacing in a list of intervals: the mean of all of them that lie within a fifth of the recent median, so a
   // missed refresh or a dropped frame does not count. Page timestamps are coarsened to 0.1 ms and jitter by a fraction of a
@@ -4848,6 +4857,7 @@ class VideoEnhancer {
     // The picture goes back to the native video first; the GPU clean-up below may throw on a lost device.
     this.canvas.remove();restoreVideo(this.video,this);
     this.video.removeEventListener('emptied',this.onReset);this.video.removeEventListener('pause',this.onPause);
+    for(const type of ['play','playing','ratechange'])this.video.removeEventListener(type,this.resync);
     clearTimeout(this.settleTimer);if(this.idleHandle&&typeof cancelIdleCallback==='function')cancelIdleCallback(this.idleHandle);
     try{cancelAnimationFrame(this.raf);if(this.frameHandle!=null)this.video.cancelVideoFrameCallback?.(this.frameHandle);this.releaseSlots();this.context?.unconfigure();this.device?.destroy();}catch{}
   }
@@ -5314,7 +5324,7 @@ function boot(){
   window.BiliCommunity44?.install({native,getVideo:playbackVideo,getRoute:route44,getAccountId:()=>String(accountProfile?.mid||''),parseDanmaku:parsePipDanmaku,wbiQuery:downloadWbiQuery,disableDanmaku:true});
   window.addEventListener('pagehide',()=>{window.BiliDesktop44?.stop();window.BiliCommunity44?.stop();});
   window.addEventListener('pageshow',e=>{if(e.persisted){brandMotion.forEach(a=>{a.onfinish=null;a.cancel();});brandMotion=[];brandShown=undefined;brandStateRequested=false;syncHeaderBrand();categoryMotion.forEach(a=>{a.onfinish=null;a.cancel();});categoryMotion=[];categoryShown=undefined;syncCategoryVisibility();navigationMotion.forEach(a=>{a.onfinish=null;a.cancel();});navigationMotion=[];navigationState=undefined;navigationMask=undefined;navigationRequested=false;syncNavigationControls();}native('navigation-state',{action:'read'});window.BiliDesktop44?.start();window.BiliCommunity44?.start();});
-  if(typeof RUNTIME!=='undefined'&&RUNTIME.testing)window.BiliSpace.enhancer=()=>gpu&&{trace:gpu.trace,frames:gpu.frames,generated:gpu.generated,sourceFrames:gpu.sourceFrames,anime:gpu.anime,plan:gpu.plan_,shown:gpu.shown,stopped:gpu.stopped,status:gpu.status,sr:gpu.sr,fi:gpu.fi,video:gpu.video,interpolating:!!gpu.interpolating};
+  if(typeof RUNTIME!=='undefined'&&RUNTIME.testing)window.BiliSpace.enhancer=()=>gpu&&{trace:gpu.trace,frames:gpu.frames,generated:gpu.generated,sourceFrames:gpu.sourceFrames,anime:gpu.anime,plan:gpu.plan_,shown:gpu.shown,stopped:gpu.stopped,status:gpu.status,sr:gpu.sr,fi:gpu.fi,video:gpu.video,interpolating:!!gpu.interpolating,history:gpu.history,clockOffset:gpu.clockOffset};
   // Right Shift on its own (pressed and released with nothing else, outside text fields) opens the floating panels.
   {let lone=false;document.addEventListener('keydown',e=>{lone=e.code==='ShiftRight'&&!e.repeat;},true);
    document.addEventListener('keyup',e=>{if(e.code!=='ShiftRight'||!lone||!PREFS.clickGui)return;lone=false;const t=e.composedPath()[0];if(t?.closest?.('input,textarea,select,[contenteditable="true"]'))return;

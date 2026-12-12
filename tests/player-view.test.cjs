@@ -503,6 +503,35 @@ test('a frame-generation cap above the refresh rate shows a source at the refres
   assert.equal(w.BiliSpace.enhancer().interpolating,true);
 });
 
+test('frame generation takes the player\'s new clock after a pause, a stall or a speed change',async t=>{
+  const env=setup(t),{w,media,fire}=env;
+  installGpu(w);
+  await startEnhancer(env,{fiMode:'rife',fiFps:120});
+  const video=env.video(),e=()=>w.BiliSpace.enhancer();
+  let rate=1,position=10,shown=5000;Object.defineProperty(video,'playbackRate',{configurable:true,get:()=>rate});
+  // Delivers the next 24 fps frame at a display time the test keeps (ms) and returns the clock offset it carries: media time
+  // minus display time × rate. Generated frames are placed by that offset.
+  const next=()=>{const offset=position-shown*rate/1000;for(const cb of media.frames.splice(0))cb?.(shown,{mediaTime:position,expectedDisplayTime:shown});
+    position+=1/24;shown+=1000/24/rate;return offset;};
+  const holds=(offset,label)=>assert.ok(Math.abs(e().clockOffset-offset)<1e-9,`${label}: offset ${e().clockOffset} instead of ${offset}`);
+  let offset;for(let i=0;i<6;i++)offset=next();
+  holds(offset,'playing');
+  // Ten seconds of pause. The old offset used to be eased toward the new one by 8% a frame: about three seconds with every
+  // generated frame clamped to the newest real one.
+  media.paused=true;fire('pause');shown+=10000;media.paused=false;fire('play');
+  holds(next(),'after a pause');
+  next();assert.equal(e().interpolating,true);assert.equal(e().history,2);
+  // A seek while paused delivers a frame timed against the stopped clock; playing on starts afresh again.
+  media.paused=true;fire('pause');position+=30;next();shown+=10000;media.paused=false;fire('play');
+  holds(next(),'after a seek while paused');
+  // A stall moves the clocks apart like a pause, without one.
+  fire('waiting');shown+=2000;fire('playing');
+  holds(next(),'after a stall');
+  // Holding → for 3× and letting go: the offset moves by the display time × the change in speed.
+  for(const speed of [3,1]){rate=speed;fire('ratechange');holds(next(),`at ${speed}×`);}
+  assert.equal(e().stopped,false);
+});
+
 test('a mouse click leaves no focus in the 超分 control, so its menu closes when the pointer leaves',t=>{
   const env=setup(t),{w,d}=env;
   installGpu(w);
