@@ -4925,29 +4925,38 @@ function boot(){
   window.addEventListener('pagehide',()=>{if(swipe)native('swipe-state',{on:false});});
   window.addEventListener('hashchange',syncRoute);
   // Danmaku and live-chat lines arrive many times a second and never need a page scan (ads, links, player tools).
-  const SCAN_QUIET='#bili-space-root,.bs-player-tool,.bs-cc-picker,.bs-gpu-canvas,.bs-pw-badge,.bili-danmaku-x-dm,.b-danmaku,#chat-items';
+  const SCAN_QUIET='#bili-space-root,.bs-player-tool,.bs-cc-picker,.bs-gpu-canvas,.bs-pw-badge,.home-card-blacklist-overlay[data-bili-space-inline=true],.bili-danmaku-x-dm,.b-danmaku,#chat-items';
   const observer=new MutationObserver(records=>{
     releaseDetachedLoops(records);
     if(accessibleCc&&(!accessibleCc.player.isConnected||(accessibleCc.panel&&!accessibleCc.panel.isConnected)))syncAccessibleCc();
     const home=document.documentElement.dataset.bsPage==='home';
-    const needsScan=records.some(r=>{
+    const needsScan=r=>{
       const target=r.target.nodeType===1?r.target:r.target.parentElement;
       if(r.type==='attributes'){
         if(!home)return false;
-        if(r.attributeName==='src')return !!target.closest('[data-bs-stuck=true]');
-        if(r.attributeName==='style'&&!target.matches(FEED_CARD))return false;
+        if(r.attributeName==='src')return !!target.closest('[data-bs-stuck=true]')||
+          (target.matches('img')&&!target.getAttribute('src')&&!!target.closest(FEED_CARD));
+        if((r.attributeName==='style'||r.attributeName==='hidden')&&!target.matches(FEED_CARD))return false;
         if(!target.closest('.bili-feed4-layout'))return false;
+        if(r.attributeName==='id')return target.id==='slide_ad'||!!target.closest('[data-bs-ad=true]');
         return r.attributeName!=='class'||target.matches(FEED_CARD)||target.matches(AD_LABEL)||target.matches(AD_SELECTOR)||!!target.closest('[data-bs-ad=true]');
       }
       if(target?.closest('.basic-desc-info,.desc-info-text,#v_desc .info,'+AD_LABEL))return true;
-      if(home&&r.removedNodes.length&&target?.closest('[data-bs-ad=true]'))return true;
+      if(home&&r.removedNodes.length){
+        if(target?.closest('[data-bs-ad=true]'))return true;
+        // Removing the last link or image can turn an existing card back into a skeleton.
+        if(target?.closest(FEED_CARD)&&[...r.removedNodes].some(n=>n.nodeType===1&&
+          (n.matches('a,img')||n.querySelector('a,img'))))return true;
+      }
       return [...r.addedNodes].some(n=>n.nodeType===1&&!n.closest(SCAN_QUIET));
-    });
-    if(needsScan){
-      scheduleScan(home?appendedHomeCards(records):null);
-    }
+    };
+    if(!home){if(records.some(needsScan))scheduleScan();return;}
+    // The bundled blocker adds owner classes and a button in the same delivery as the cards.
+    // Ignore its presentation changes without discarding other mutations in that batch.
+    const changes=records.filter(needsScan);
+    if(changes.length)scheduleScan(appendedHomeCards(changes));
   });observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,
-    attributeFilter:['class','style','href','data-target-url','data-ad-label','src']});
+    attributeFilter:['class','style','hidden','id','href','data-target-url','data-ad-label','src']});
   mediaTheme.addEventListener('change',applyPreferences);
   document.addEventListener('pointerdown',applyAudioBoost,{passive:true});document.addEventListener('keydown',applyAudioBoost);document.addEventListener('loadedmetadata',applyAudioBoost,true);window.addEventListener('pagehide',stopSoundBalance);window.addEventListener('pageshow',applyAudioBoost);
   const controls=document.createElement('div');controls.className='bs-pip-controls';controls.innerHTML='<button type="button" aria-label="返回客户端" title="返回客户端"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M3 3l7 7M14 3h7v18H3v-7"/></svg></button><button class="bs-pip-play" type="button" data-paused="true" aria-label="播放" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pip-play-glyph" d="M8 5l11 7-11 7z"/><g class="pip-pause-glyph"><path d="M7 5v14M17 5v14"/></g></svg></button>';
