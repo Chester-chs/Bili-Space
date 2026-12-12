@@ -48,6 +48,42 @@ test('unrelated hosts, credentials and non-standard ports are not eligible',()=>
     assert.equal(prime({replace(root,track){root.__playinfo__.data.dash={video:[track(url)]}}}).calls.length,0);
   }
 });
+
+const {app}=require('./ui-harness.cjs');
+// The sound balance opens the audio device only after the first frame; a chosen volume boost applies at once.
+function audioPage(t,config){
+  const a=app({url:'https://www.bilibili.com/video/BV1cjHK6GEJE/',config,runtime:{platform:'windows',chromeHost:true},
+    html:'<div id="bilibili-player"><div class="bpx-player-video-wrap"><video></video></div></div>'});
+  t.after(a.close);
+  let created=0,frame=null;
+  class Audio{constructor(){created++;this.state='running';this.destination={};this.currentTime=0;}
+    createMediaElementSource(){return{connect(){}};}createGain(){return{gain:{value:1,setTargetAtTime(){},cancelScheduledValues(){}},connect(){}};}
+    createAnalyser(){return{fftSize:0,connect(){},getFloatTimeDomainData(){}};}createDynamicsCompressor(){const p=()=>({value:0});return{threshold:p(),knee:p(),ratio:p(),attack:p(),release:p(),connect(){}};}
+    resume(){return Promise.resolve();}}
+  a.w.AudioContext=Audio;a.w.requestIdleCallback=fn=>{fn();return 1;};
+  const v=a.w.document.querySelector('video');
+  Object.defineProperty(v,'currentSrc',{value:'blob:https://www.bilibili.com/x'});
+  Object.defineProperty(v,'readyState',{configurable:true,value:1});
+  v.requestVideoFrameCallback=fn=>{frame=fn;return 1;};
+  return {a,v,created:()=>created,present:()=>{Object.defineProperty(v,'readyState',{value:4});frame?.(0,{});}};
+}
+test('sound balance waits for the first frame before opening the audio device',async t=>{
+  const {a,created,present}=audioPage(t,{soundBalance:true,volumeBoost:100});
+  a.w.BiliSpace?.setPlayerVolume;await new Promise(r=>setTimeout(r,260));
+  assert.equal(created(),0,'no AudioContext before the first frame');
+  present();
+  assert.equal(created(),1,'the graph is built once a frame is on screen and the page is idle');
+});
+test('a chosen volume boost still applies from the first moment',async t=>{
+  const {created}=audioPage(t,{soundBalance:true,volumeBoost:150});
+  await new Promise(r=>setTimeout(r,260));
+  assert.equal(created(),1);
+});
+test('content views do not measure their hidden header copy',()=>{
+  const src=fs.readFileSync('assets/enhance.js','utf8');
+  assert.match(src,/function layoutHeaderLeading\(\)\{if\(!shadow\|\|CONTENT_VIEW\)return;/);
+  assert.match(src,/if\(CONTENT_VIEW\)\{top\.hidden=!show;left\.dataset\.video=String\(show\);return;\}/);
+});
 test('description links and the video bar wait for the page app, and the bar keeps its room meanwhile',()=>{
   const js=fs.readFileSync('assets/enhance.js','utf8');
   const linkify=js.slice(js.indexOf('function linkifyDescriptions(){'),js.indexOf('function linkifyDescriptions(){')+400);

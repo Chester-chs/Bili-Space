@@ -210,8 +210,9 @@ function syncCategoryVisibility(){
 }
 // The clock shows minutes, so it wakes once a minute, on the minute, and only while it is switched on.
 let headerClockTimer;function scheduleHeaderClock(){clearTimeout(headerClockTimer);updateHeaderClock();if(CONTENT_VIEW||!PREFS.showClock)return;const now=new Date();headerClockTimer=setTimeout(scheduleHeaderClock,(60-now.getSeconds())*1000-now.getMilliseconds()+30);}
-function updateHeaderClock(){if(!shadow)return;const clock=$('.header-clock',shadow);if(!clock)return;clock.hidden=!PREFS.showClock;if(clock.hidden){clock.textContent='';return;}const now=new Date();clock.textContent=now.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',hour12:false});clock.dateTime=now.toISOString();clock.title=now.toLocaleString();}
-function layoutHeaderLeading(){if(!shadow)return;const brand=$('.brand',shadow),dock=$('.brand-leading',shadow),nav=$('.primary-nav',shadow),left=$('.header-left',shadow);if(!dock||brand.hidden)return;const stop=nav&&!nav.hidden?nav.getBoundingClientRect().right:left.getBoundingClientRect().left+110;const available=Math.max(36,brand.getBoundingClientRect().left-stop-16);dock.style.maxWidth=available+'px';dock.dataset.compact=String(available<(PREFS.showClock?150:100));
+function updateHeaderClock(){if(!shadow||CONTENT_VIEW)return;const clock=$('.header-clock',shadow);if(!clock)return;clock.hidden=!PREFS.showClock;if(clock.hidden){clock.textContent='';return;}const now=new Date();clock.textContent=now.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',hour12:false});clock.dateTime=now.toISOString();clock.title=now.toLocaleString();}
+function layoutHeaderLeading(){if(!shadow||CONTENT_VIEW)return; // the page's own header copy is hidden in content views
+const brand=$('.brand',shadow),dock=$('.brand-leading',shadow),nav=$('.primary-nav',shadow),left=$('.header-left',shadow);if(!dock||brand.hidden)return;const stop=nav&&!nav.hidden?nav.getBoundingClientRect().right:left.getBoundingClientRect().left+110;const available=Math.max(36,brand.getBoundingClientRect().left-stop-16);dock.style.maxWidth=available+'px';dock.dataset.compact=String(available<(PREFS.showClock?150:100));
   // The clock never overlaps the nav: with too little room beside the logo it steps aside instead of being cut.
   const clock=$('.header-clock',dock);if(clock)dock.dataset.clockHidden=String(PREFS.showClock&&available<(clock.scrollWidth||44)+(dock.dataset.compact==='true'?44:8));}
 let favoritesController,accountsController;
@@ -467,6 +468,8 @@ function slideRouteIndicator(fromLink,toLink){
 function syncVideoHome(show,animate){
   const left=$('.header-left',shadow),top=$('.video-home-top',shadow),home=$('.primary-nav a[data-route=home]',shadow);if(!left||!top)return;
   if(videoHomeShown===show)return;const previous=videoHomeShown,windows=left.dataset.controls==='windows';videoHomeShown=show;
+  // A content view keeps its header copy hidden: set the state without measuring (each measurement lays out the whole page).
+  if(CONTENT_VIEW){top.hidden=!show;left.dataset.video=String(show);return;}
   const topWidth=top.hidden?0:top.getBoundingClientRect().width,homeWidth=home&&getComputedStyle(home).display!=='none'?home.getBoundingClientRect().width:0;
   cancelAnimationFrame(headerRouteFrame);clearTimeout(videoHomeTimer);videoHomeMotion.forEach(m=>{m.onfinish=null;m.cancel();});videoHomeMotion=[];delete top.dataset.leaving;if(home)delete home.dataset.leaving;
   if(!animate||previous===undefined||!top.animate||headerMotionReduced()){left.dataset.instant='true';top.hidden=!show;left.dataset.video=String(show);void left.offsetWidth;delete left.dataset.instant;return;}
@@ -4588,6 +4591,21 @@ function configureSoundBalance(video,graph){
     graph.balanceDb=soundBalanceStep(soundBalanceLoudness(graph,square,dt),graph.balanceDb,dt);audioParamValue(graph.level.gain,10**(graph.balanceDb/20),.25);
   },100);
 }
+// Opening the audio device for the graph (new AudioContext) blocks the page for about 150 ms. For the sound balance alone it
+// waits until the video has shown its first frame and the page is idle, so it never delays the start; the first moments
+// play at their own level and the balance eases in.
+const audioGraphAllowed=new WeakSet(),audioGraphWaiting=new WeakSet();
+function audioGraphReady(video){
+  if(audioGraphAllowed.has(video)||audioGraphs.has(video))return true;
+  if(audioGraphWaiting.has(video))return false;
+  audioGraphWaiting.add(video);
+  const go=()=>{audioGraphWaiting.delete(video);audioGraphAllowed.add(video);if(video.isConnected)applyAudioBoost();};
+  const idle=()=>typeof requestIdleCallback==='function'?requestIdleCallback(go,{timeout:1500}):setTimeout(go,300);
+  if(video.readyState>=2&&!video.paused)idle();
+  else if(typeof video.requestVideoFrameCallback==='function')video.requestVideoFrameCallback(()=>idle());
+  else video.addEventListener('playing',idle,{once:true});
+  return false;
+}
 function applyAudioBoost(){
   const video=playbackVideo();if(!video){stopSoundBalance();return;}
   if(!volumeWatched.has(video)){volumeWatched.add(video);volumeObserved.set(video,video.volume);video.addEventListener('volumechange',()=>{const expected=volumeIntents.get(video),previous=volumeObserved.get(video),changed=Math.abs(video.volume-previous)>.001;volumeObserved.set(video,video.volume);if(changed&&(expected===undefined||Math.abs(video.volume-expected)>.001)&&Number(PREFS.volumeBoost)>100){volumeIntents.delete(video);PREFS.volumeBoost=100;const graph=audioGraphs.get(video);if(graph)graph.gain.gain.value=1;native('config',{value:{volumeBoost:100},revision:++revision});}syncNativeVolume();});}syncNativeVolume();
@@ -4595,6 +4613,8 @@ function applyAudioBoost(){
   if(audioVideo&&audioVideo!==video){const old=audioGraphs.get(audioVideo);if(old){old.gain.gain.value=1;if(old.level)audioParamValue(old.level.gain,1);}stopSoundBalance();}audioVideo=video;
   let graph=audioGraphs.get(video);if(!graph&&amount<=1&&!PREFS.soundBalance)return;
   if(!graph&&amount<=1&&!video.currentSrc&&!video.src&&!video.srcObject)return;
+  // Only the default sound balance waits; a volume boost the user chose applies from the first moment.
+  if(!graph&&amount<=1&&!audioGraphReady(video))return;
   if(!graph){
     try{
       const src=video.currentSrc||video.src;
@@ -4608,7 +4628,7 @@ function applyAudioBoost(){
          The boost comes after the balance stage so it really is louder, and the limiter only catches peaks above
          -1 dBFS so a 200% boost does not crackle. */
       let level,analyser,compressor,limiter;
-      if(audioContext.createAnalyser&&audioContext.createDynamicsCompressor){analyser=audioContext.createAnalyser();analyser.fftSize=2048;level=audioContext.createGain();level.gain.value=10**(-4/20);compressor=audioContext.createDynamicsCompressor();limiter=audioContext.createDynamicsCompressor();limiter.threshold.value=-1;limiter.knee.value=0;limiter.ratio.value=20;limiter.attack.value=.002;limiter.release.value=.12;}
+      if(audioContext.createAnalyser&&audioContext.createDynamicsCompressor){analyser=audioContext.createAnalyser();analyser.fftSize=2048;level=audioContext.createGain();level.gain.value=1;audioParamValue(level.gain,10**(-4/20),.3);compressor=audioContext.createDynamicsCompressor();limiter=audioContext.createDynamicsCompressor();limiter.threshold.value=-1;limiter.knee.value=0;limiter.ratio.value=20;limiter.attack.value=.002;limiter.release.value=.12;}
       const gain=audioContext.createGain(),source=audioContext.createMediaElementSource(video);
       if(level){source.connect(analyser);analyser.connect(level);level.connect(compressor);compressor.connect(gain);gain.connect(limiter);limiter.connect(audioContext.destination);}else{source.connect(gain);gain.connect(audioContext.destination);}
       graph={source,gain,level,analyser,compressor,limiter,balanceDb:-4,energy:0,heard:0,samples:new Float32Array(2048)};audioGraphs.set(video,graph);if(typeof RUNTIME!=='undefined'&&RUNTIME.testing)window.__bsAudioGraph=graph;
