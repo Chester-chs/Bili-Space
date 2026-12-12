@@ -101,3 +101,13 @@ test('a home page reloaded while the spare holds a video learns its state on the
   assert.match(same[1],/SetTimer\(windowHandle,prewarmDropTimer,45000,nullptr\)/);
   assert.ok(fn.indexOf(same[0])<fn.indexOf('clearPrewarm(spareTab)'),'answering must not reset the spare');
 });
+
+test('a retry of the page the spare already shows reloads it and a click only reuses a tracked load',()=>{
+  const cpp=read('src/tabs55.hpp');
+  const fn=cppBody(cpp,'void prewarmVideo(');
+  assert.match(fn,/const auto load=prewarmLoad\(currentSource\(spareTab\),target\);\s*if\(load==PrewarmLoad::none\)return;/);
+  assert.match(fn,/load==PrewarmLoad::reload\?spareTab->view->Reload\(\):spareTab->view->Navigate\(target\.c_str\(\)\)/);
+  assert.ok(fn.indexOf('prewarmLoad(')<fn.indexOf('clearPrewarm(spareTab)'),'a skipped retry leaves the current preload alone');
+  assert.match(cppBody(cpp,'bool prewarmedFor('),/if\(!spareTab->prewarmReady&&!spareTab->prewarmNavigation\)return false;/);
+  assert.match(read('tests/native_prewarm_probe.cpp'),/prewarmLoad\(a,a\)!=PrewarmLoad::reload/);
+});

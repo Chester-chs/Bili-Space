@@ -40,6 +40,14 @@ int wmain(){
     begin(b,9);
     checkPrewarmSource(&t,a);
     if(t.prewarmNavigation!=9||t.prewarmKey!=videoTabKey(b))return 12;
+    // Retrying the page an HTTP error left in the spare must reload it: navigating there only moves to the #fragment,
+    // so no new load starts and the retry could never be confirmed.
+    if(prewarmLoad(a,a)!=PrewarmLoad::reload)return 13;
+    if(prewarmLoad(b,a)!=PrewarmLoad::navigate||prewarmLoad(L"",a)!=PrewarmLoad::navigate)return 14;
+    if(prewarmLoad(L"https://www.bilibili.com/video/BV1cjHK6GEJE",a)!=PrewarmLoad::navigate)return 15;
+    // Reloading a copy of the page that lost #bs-prewarm would start the video playing in the background.
+    if(prewarmLoad(L"https://www.bilibili.com/video/BV1cjHK6GEJE/",a)!=PrewarmLoad::none)return 16;
+    if(prewarmLoad(L"https://www.bilibili.com/video/BV1cjHK6GEJE/#reply",a)!=PrewarmLoad::none)return 17;
     std::cout<<"prewarm navigation checks passed\n";
     return 0;
 }

@@ -180,6 +180,16 @@ bool finishPrewarmNavigation(Tab* t,UINT64 id,bool success,int httpStatus,const 
 }
 // 预加载失败时也保留原来的 45 秒回收期限，避免在 WebView 回调里销毁视图。
 void dropPrewarm(){if(!spareTab)return;dropSpare();scheduleSpare(4000);if(testing)log("spare prewarm dropped");}
+// 重试的视频正是备用页停着的页面（比如上次拿到 HTTP 错误页）时，导航过去只差 # 后面，只会跳锚点：
+// 不载入新页面，也没有 NavigationStarting，永远等不到完成。这时改成重新加载；页面已不带 #bs-prewarm 就不重试，
+// 否则重新加载出来的视频会在后台自己播放。
+enum class PrewarmLoad{navigate,reload,none};
+PrewarmLoad prewarmLoad(const std::wstring& source,const std::wstring& target){
+    const auto page=[](const std::wstring& u){return u.substr(0,u.find(L'#'));};
+    if(page(source)!=page(target))return PrewarmLoad::navigate;
+    return source==target?PrewarmLoad::reload:PrewarmLoad::none;
+}
+std::wstring currentSource(Tab* t);
 void prewarmVideo(const std::wstring& uri){
     if(memoryPressure||uri.size()>4096||!trusted(uri)||!spareTab||!spareTab->warm||!spareTab->view)return;auto key=videoTabKey(uri);if(key.empty())return;
     if(spareTab->prewarmKey==key){
@@ -191,10 +201,12 @@ void prewarmVideo(const std::wstring& uri){
     for(auto t:videoTabs())if(t->key==key)return;
     auto target=uri.substr(0,uri.find(L'#'))+L"#bs-prewarm";
     if(target.size()>4096)return;
+    const auto load=prewarmLoad(currentSource(spareTab),target);
+    if(load==PrewarmLoad::none)return;
     clearPrewarm(spareTab);
     spareTab->prewarmKey=key;notifyPrewarm(key,"loading");
     SetTimer(windowHandle,prewarmDropTimer,45000,nullptr);
-    if(FAILED(spareTab->view->Navigate(target.c_str()))){clearPrewarm(spareTab);return;}
+    if(FAILED(load==PrewarmLoad::reload?spareTab->view->Reload():spareTab->view->Navigate(target.c_str()))){clearPrewarm(spareTab);return;}
     if(testing)log("spare prewarm "+utf8(key));
 }
 // Windows computes the low-memory threshold. Sample its notification on the UI thread so WebView calls stay in their apartment.
@@ -259,13 +271,14 @@ std::wstring videoPart(const std::wstring& uri,const std::wstring& key){
     const auto params=uri.substr(query+1,end-query-1);std::wsmatch m;
     return std::regex_search(params,m,part)?m[1].str():std::wstring{};
 }
-std::wstring currentSource(Tab* t);
 bool differentVideoPart(const std::wstring& target,const std::wstring& current,const std::wstring& key){
     const auto part=videoPart(target,key),previous=videoPart(current,key);
     return !part.empty()&&part!=(previous.empty()?L"1":previous);
 }
 bool prewarmedFor(const std::wstring& uri,const std::wstring& key){
     if(!spareTab||!spareTab->warm||!spareTab->controller||!spareTab->view||spareTab->prewarmKey!=key)return false;
+    // 只有跟踪到的导航（正在加载或已确认 ready）才算数，否则点开会直接显示备用页里留下的错误页。
+    if(!spareTab->prewarmReady&&!spareTab->prewarmNavigation)return false;
     const auto source=currentSource(spareTab);
     return videoTabKey(source)==key&&!differentVideoPart(uri,source,key)&&!differentVideoPart(source,uri,key);
 }
