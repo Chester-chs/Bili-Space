@@ -30,7 +30,9 @@ test('wheel inertia keeps desktop zoom independent and remains unavailable on ma
  const {w}=win;
  w.performance.now=()=>500;
  const modified=new w.WheelEvent('wheel',{deltaY:96,ctrlKey:true,cancelable:true,bubbles:true});
+ w.document.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Control',ctrlKey:true,bubbles:true}));
  w.document.body.dispatchEvent(modified);
+ w.document.dispatchEvent(new w.KeyboardEvent('keyup',{key:'Control',ctrlKey:false,bubbles:true}));
  assert.ok(win.messages.some(m=>m.type==='zoom-step'&&m.dir===-1));
  const mac=app({runtime:{platform:'macos'},config:{wheelInertia:true},reduceMotion:false});
  t.after(mac.close);

@@ -4539,7 +4539,11 @@ function installPlayerInteractions(){
   document.addEventListener('pointermove',e=>{if(!volumeDrag||volumeDrag.pointer!==e.pointerId)return;e.preventDefault();e.stopImmediatePropagation();change(e);},true);
   document.addEventListener('pointerup',e=>endVolume(e),true);document.addEventListener('pointercancel',e=>endVolume(e,true),true);document.addEventListener('lostpointercapture',e=>endVolume(e,true),true);window.addEventListener('blur',()=>endVolume(null,true));
   for(const type of ['mousedown','click','dblclick'])document.addEventListener(type,e=>{if(e.target.closest?.('.bpx-player-ctrl-volume-progress')){e.preventDefault();e.stopImmediatePropagation();}},true);
-  document.addEventListener('wheel',e=>{if(!e.target.closest?.('.bpx-player-ctrl-volume-progress')||e.ctrlKey||!e.deltaY)return;e.preventDefault();e.stopImmediatePropagation();setPlayerVolume(playerVolumePercent()+(e.deltaY<0?5:-5),true);showPlayerVolumeHint();},{capture:true,passive:false});
+  // A document-wide non-passive listener makes unrelated scrolling wait for the main thread.
+  const volumeWheel=e=>{if(e.ctrlKey||!e.deltaY)return;e.preventDefault();e.stopImmediatePropagation();setPlayerVolume(playerVolumePercent()+(e.deltaY<0?5:-5),true);showPlayerVolumeHint();};
+  const bindVolume=slider=>slider?.addEventListener('wheel',volumeWheel,{capture:true,passive:false});
+  document.querySelectorAll('.bpx-player-ctrl-volume-progress').forEach(bindVolume);
+  document.addEventListener('pointerover',e=>bindVolume(e.target.closest?.('.bpx-player-ctrl-volume-progress')),{capture:true,passive:true});
 }
 let audioContext,audioVideo,soundBalanceTimer,soundBalanceOwner;const audioGraphs=new WeakMap(),audioStarting=new WeakSet();
 function stopSoundBalance(){clearInterval(soundBalanceTimer);soundBalanceTimer=null;soundBalanceOwner=null;}
@@ -4817,7 +4821,18 @@ function reportChromeLayout(){
   });
 }
 // Ctrl+wheel (over the header or the page) zooms one step per notch; the client animates the step instead of the browser jumping.
-function installZoomWheel(){let at=0;addEventListener('wheel',e=>{if(!e.ctrlKey)return;e.preventDefault();const now=performance.now();if(now-at<90||!e.deltaY)return;at=now;native('zoom-step',{dir:e.deltaY<0?1:-1});},{passive:false});}
+function installZoomWheel(){
+  let at=0,listening=false;
+  const zoom=e=>{if(!e.ctrlKey)return;e.preventDefault();const now=performance.now();if(now-at<90||!e.deltaY)return;at=now;native('zoom-step',{dir:e.deltaY<0?1:-1});};
+  if(NATIVE_PLATFORM!=='windows'||CHROME_VIEW){addEventListener('wheel',zoom,{passive:false});return;}
+  const arm=e=>{
+    const on=!!e.ctrlKey;
+    if(on===listening)return;
+    listening=on;
+    if(on)addEventListener('wheel',zoom,{passive:false});else removeEventListener('wheel',zoom);
+  };
+  for(const type of ['keydown','keyup','pointerover','blur'])addEventListener(type,arm,{capture:true,passive:true});
+}
 function installChromeView(){
   if(!CHROME_VIEW||!shadow)return;
   // A click on the separate header WebView can leave keyboard focus there after the feed is visible.
