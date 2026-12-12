@@ -688,6 +688,8 @@ void applyZoom(){
         z=std::max(z,std::min(2.5,dip/target));
     }
     zoomBase=z;z=std::clamp(z*manualZoom,.25,5.0);zoomApplied=z;if(!zoomDeferred){controller->put_ZoomFactor(z);if(!full)chromeZoom(z);}
+    // The spare view follows, so a video opened in it does not change zoom (and lay out again) while it loads.
+    if(!zoomDeferred&&spareTab&&spareTab->controller&&spareTab->controller!=controller)matchZoom(spareTab->controller);
     if(activeTab&&activeTab->view){wchar_t call[80];swprintf(call,80,L"window.BiliSpace?.setPageZoom?.(%.4f)",z);activeTab->view->ExecuteScript(call,nullptr);}
 }
 void fit(){chromePlace();if(controller){RECT rc;GetClientRect(windowHandle,&rc);controller->put_Bounds(rc);applyZoom();}}

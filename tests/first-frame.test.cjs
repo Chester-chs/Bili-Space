@@ -132,3 +132,10 @@ test('bundled bilibili scripts keep the V8 code cache and content views hide the
   assert.ok(mount.indexOf('root.dataset.mode=')<mount.indexOf('shadow.innerHTML'),'the mode is set before the header is built');
   assert.match(js,/:host\(\[data-mode=content\]\) :is\(#chrome,/);
 });
+test('spare and new video views load at the zoom of the visible page',()=>{
+  const main=fs.readFileSync('src/main.cpp','utf8'),tabs=fs.readFileSync('src/tabs55.hpp','utf8');
+  assert.match(tabs,/void matchZoom\(ICoreWebView2Controller\* c\)\{if\(c&&zoomApplied>0\)c->put_ZoomFactor\(zoomApplied\);\}/);
+  // spare creation, prepared spare and a new view are sized and zoomed before their first navigation
+  assert.equal((tabs.match(/put_Bounds\(rc\);matchZoom\(/g)||[]).length,3);
+  assert.match(main,/if\(!zoomDeferred&&spareTab&&spareTab->controller&&spareTab->controller!=controller\)matchZoom\(spareTab->controller\);/);
+});

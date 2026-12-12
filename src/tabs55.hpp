@@ -5,11 +5,14 @@
 struct Tab{ICoreWebView2Controller* controller{};ICoreWebView2* view{};Tab* opener{};bool video=false,closed=false,pendingShow=false,spare=false,warm=false,webFullscreen=false,nativePip=false;std::wstring url,key,injectionId,prewarmKey;std::string title,cover;unsigned long long used=0,order=0;};
 std::vector<Tab*> tabs;Tab* homeTab{};Tab* activeTab{};unsigned long long tabClock=0;bool viewScopeActive=true;
 constexpr size_t maxVideoTabs=9;
-void fit();void applyZoom();std::string script();void wireView(ICoreWebView2Controller*,ICoreWebView2*,ICoreWebView2Environment*,bool pageCache);
+void fit();void applyZoom();extern double zoomApplied;std::string script();void wireView(ICoreWebView2Controller*,ICoreWebView2*,ICoreWebView2Environment*,bool pageCache);
 void dockSync();void dockLayout();
 Tab* tabForView(ICoreWebView2* view){for(auto t:tabs)if(t->view==view)return t;return nullptr;}
 Tab* tabForController(ICoreWebView2Controller* c){for(auto t:tabs)if(t->controller==c)return t;return nullptr;}
 // Event handlers run against the view that raised them, so replies and navigation reach that page.
+// A video or spare view loads at the zoom the visible page uses. Set when it becomes visible, the zoom change re-laid
+// out and re-rasterized the whole video page around its first frame (and the page resized its player once more).
+void matchZoom(ICoreWebView2Controller* c){if(c&&zoomApplied>0)c->put_ZoomFactor(zoomApplied);}
 struct ViewScope{
     ICoreWebView2* previousView;ICoreWebView2Controller* previousController;bool previousActive,active=true;
     void enter(Tab* t){if(t&&t->view){webview=t->view;controller=t->controller;active=t==activeTab;}viewScopeActive=active;}
@@ -179,7 +182,7 @@ void warmSpareTab(){
         wireView(c,t->view,env,false);
         auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([t,generation](HRESULT hr,LPCWSTR id){if(generation!=spareGeneration)return S_OK;if(SUCCEEDED(hr)&&id){t->injectionId=id;t->warm=true;if(testing)log("spare tab warm");}return S_OK;});
         t->view->AddScriptToExecuteOnDocumentCreated(wide(script()).c_str(),injected);injected->Release();
-        RECT rc{};GetClientRect(windowHandle,&rc);c->put_Bounds(rc);return S_OK;
+        RECT rc{};GetClientRect(windowHandle,&rc);c->put_Bounds(rc);matchZoom(c);return S_OK;
     });
     comp::createController(env,created);created->Release();
 }
@@ -295,7 +298,7 @@ void openVideoTab(const std::wstring& uri,const std::wstring& key,Tab* opener=nu
     if(spareTab&&spareTab->warm&&spareTab->controller&&spareTab->view){
         auto t=spareTab;spareTab=nullptr;notifyPrewarm(t->prewarmKey,"none");t->spare=t->warm=false;t->prewarmKey.clear();t->video=true;t->url=uri;t->key=key;t->opener=opener;t->order=++tabClock;t->used=t->order;dockSync();tabMemory(t,false);
         ICoreWebView2Controller2* c2{};if(SUCCEEDED(t->controller->QueryInterface(__uuidof(ICoreWebView2Controller2),reinterpret_cast<void**>(&c2)))){COREWEBVIEW2_COLOR color{255,BYTE(surfaceDark?22:250),BYTE(surfaceDark?22:250),BYTE(surfaceDark?24:250)};c2->put_DefaultBackgroundColor(color);c2->Release();}
-        RECT rc{};GetClientRect(windowHandle,&rc);t->controller->put_Bounds(rc);t->pendingShow=true;SetTimer(windowHandle,pendingRevealTimer,8000,nullptr);
+        RECT rc{};GetClientRect(windowHandle,&rc);t->controller->put_Bounds(rc);matchZoom(t->controller);t->pendingShow=true;SetTimer(windowHandle,pendingRevealTimer,8000,nullptr);
         stageVideoLoad(t);
         t->view->Navigate(uri.c_str());log("video view opened (prepared)");if(testing)log("video navigate started @"+std::to_string(GetTickCount64()));
         scheduleSpare(6000);return;
@@ -312,7 +315,7 @@ void openVideoTab(const std::wstring& uri,const std::wstring& key,Tab* opener=nu
         stageVideoLoad(t);
         auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([t](HRESULT hr,LPCWSTR id){if(std::find(tabs.begin(),tabs.end(),t)==tabs.end()||!t->view)return S_OK;if(SUCCEEDED(hr)&&id)t->injectionId=id;t->view->Navigate(t->url.c_str());return S_OK;});
         t->view->AddScriptToExecuteOnDocumentCreated(wide(script()).c_str(),injected);injected->Release();
-        RECT rc{};GetClientRect(windowHandle,&rc);c->put_Bounds(rc);t->pendingShow=true;SetTimer(windowHandle,pendingRevealTimer,8000,nullptr);log("video view opened");if(testing)log("video navigate started @"+std::to_string(GetTickCount64()));return S_OK;
+        RECT rc{};GetClientRect(windowHandle,&rc);c->put_Bounds(rc);matchZoom(c);t->pendingShow=true;SetTimer(windowHandle,pendingRevealTimer,8000,nullptr);log("video view opened");if(testing)log("video navigate started @"+std::to_string(GetTickCount64()));return S_OK;
     });
     comp::createController(env,created);created->Release();scheduleSpare(6000);
 }
