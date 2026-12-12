@@ -1535,12 +1535,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
         if(SUCCEEDED(env->get_BrowserVersionString(&browserVersion))&&browserVersion)log("WebView2 runtime: "+utf8(browserVersion));
         CoTaskMemFree(browserVersion);
         authEnvironment50=env;authEnvironment50->AddRef();
-        auto h=callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,HRESULT,ICoreWebView2Controller*>([resumeUrl,env](HRESULT hr,ICoreWebView2Controller* c){
+        // 有本地导航时顶栏层和首页同时建，顶栏能早点接手；没有时照旧等首页建好再建顶栏
+        const bool headerFirst=homeStart::showing;
+        auto h=callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,HRESULT,ICoreWebView2Controller*>([resumeUrl,env,headerFirst](HRESULT hr,ICoreWebView2Controller* c){
             if(SUCCEEDED(hr)&&c)log("startup: home view created");if(FAILED(hr)||!c){if(!retryStartup("controller creation failed",hr))startupFailed(hr);DestroyWindow(windowHandle);return S_OK;}
             markCrashMilestone("wire home view");
             controller=c;controller->AddRef();setSurface(config.value("theme",std::string("dark"))!="light");controller->get_CoreWebView2(&webview);fit();applyZoom();PostMessageW(windowHandle,restoreWebFocusMessage,0,0);
             homeTab=new Tab;homeTab->controller=controller;homeTab->view=webview;homeTab->used=++tabClock;tabs.push_back(homeTab);activeTab=homeTab;
-            wireView(controller,webview,env);EventRegistrationToken token;
+            wireView(controller,webview,env);if(!headerFirst)chromeHost::create(env);EventRegistrationToken token;
             auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([resumeUrl](HRESULT hr,LPCWSTR id){if(testing)log("startup: injection registered");if(SUCCEEDED(hr)){injectionId=id;if(!testing)account50::restoreIfSignedOut();SetTimer(windowHandle,7790,10*60*1000,nullptr);if(loadRequiredUpdate()){homeStart::dismiss();markCrashMilestone("show required update");showRequiredUpdate();return S_OK;}std::wstring target=testing?L"https://bili-space.local/fixture.html":L"https://www.bilibili.com/";if(!testing&&trusted(resumeUrl))target=resumeUrl;markCrashMilestone("home navigation requested");log("initial navigate: "+utf8(target));scheduleSpare(8000);if(homeStart::showing||!homeStart::queued.empty()){
                 // 本地导航还在（或用户已经在上面点了去处）：直接打开首页或点中的地址，不再经过启动页
                 homeStart::requested=true;
@@ -1549,7 +1551,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
             }else if(testing&&!lifecyclePreview)webview->Navigate(target.c_str());else{startupTarget=target;auto splash=read(root/L"assets/startup.html");if(config.value("theme",std::string("dark"))!="system")splash+=config.value("theme",std::string("dark"))=="light"?"<style>body{background:#fafafa}p{color:#202024}</style>":"<style>body{background:#161618}p{color:#eeeef0}</style>";webview->NavigateToString(wide(splash).c_str());SetTimer(windowHandle,73,2500,nullptr);}if(!testing)AddClipboardFormatListener(windowHandle);}else{log("initial injection failed");DestroyWindow(windowHandle);}return S_OK;});
             markCrashMilestone("register home injection");
             {const auto built=script();if(testing)log("startup: injection built ("+std::to_string(built.size()/1024)+" KB)");webview->AddScriptToExecuteOnDocumentCreated(wide(built).c_str(),injected);}injected->Release();return S_OK;
-        });comp::createController(env,h);h->Release();homeStart::hold();chromeHost::create(env);return S_OK;
+        });comp::createController(env,h);h->Release();homeStart::hold();if(headerFirst)chromeHost::create(env);return S_OK;
     });
     std::wstring fixedBrowser;
 #ifdef BILI_LEGACY_WIN7

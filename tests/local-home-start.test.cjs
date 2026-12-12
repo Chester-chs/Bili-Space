@@ -141,10 +141,13 @@ test('home page records its channel buttons once, strips queries and leaves fore
   }finally{a.close();}
 });
 
-test('recorder is off outside the Windows composition host and never runs on other pages',async()=>{
-  for(const options of [{runtime:{chromeHost:false,platform:'windows'}},{runtime:{chromeHost:true,platform:'macos'}},{runtime,url:'https://www.bilibili.com/video/BV1xx411c7mD'}]){
-    const a=app({config,...options});
-    try{stage(a.w,{rects:[[el=>el===a.w.document.documentElement,[0,0,1024,2000]]],styles:[[(el,p)=>el===a.w.document.body&&!p,{backgroundColor:'rgb(22, 22, 24)'}]]});await wait(400);
+test('recorder is off outside the Windows composition host, on other pages and with a wallpaper',async()=>{
+  // 首页用了壁纸（图片，原生画不出来）时也不记
+  for(const options of [{runtime:{chromeHost:false,platform:'windows'}},{runtime:{chromeHost:true,platform:'macos'}},{runtime,url:'https://www.bilibili.com/video/BV1xx411c7mD'},{runtime,wallpaper:true}]){
+    const a=app({config,...options});if(options.wallpaper)a.w.document.documentElement.dataset.bsWallpaper='true';
+    try{stage(a.w,{rects:[[el=>el===a.w.document.documentElement,[0,0,1024,2000]]],styles:[[(el,p)=>el===a.w.document.body&&!p,{backgroundColor:'rgb(22, 22, 24)'}]]});
+      // 等文档加载完、所有定时的测量都跑过以后再看
+      await until(()=>a.w.document.readyState==='complete');await wait(1200);
       assert.equal(sent(a).length,0);}finally{a.close();}
   }
 });
@@ -200,7 +203,9 @@ test('replay only when the window matches the recording, otherwise the old start
 
 test('hand-over waits for the web layers to show the same thing and never leaves a blank frame',()=>{
   // 两层网页一建好就由 DirectComposition 隐藏（不透明度 0），网页本身照常加载
-  assert.match(main,/comp::createController\(env,h\);h->Release\(\);homeStart::hold\(\);chromeHost::create\(env\);/);
+  assert.match(main,/comp::createController\(env,h\);h->Release\(\);homeStart::hold\(\);if\(headerFirst\)chromeHost::create\(env\);/);
+  // 不画本地导航时，顶栏层照旧等首页视图建好以后再建（和以前一样）
+  assert.match(main,/const bool headerFirst=homeStart::showing;/);assert.match(main,/wireView\(controller,webview,env\);if\(!headerFirst\)chromeHost::create\(env\);/);
   assert.match(startup,/if\(!comp::ready\|\|!comp::hideContent\(\)\)\{dismiss\("windowed web view"\);return;\}/);
   assert.match(composition,/bool hideChrome\(\)\{[^\n]*return true;\}/);
   assert.match(composition,/void clipContentTop\(float top\)/);assert.match(composition,/SetClip\(static_cast<IDCompositionClip\*>\(nullptr\)\)/);

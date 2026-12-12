@@ -4980,7 +4980,8 @@ function measureHomeHeader(){
 function measureHomeChannels(){
   if(!CONTENT_VIEW||pageKind()!=='home'||document.visibilityState==='hidden'||document.readyState==='loading'||document.documentElement.dataset.bsSwipe==='true')return null;
   if(scrollY>2||(document.scrollingElement?.scrollTop||0)>2){homeLayoutWaitTop();return null;}
-  if(!document.body||!(document.documentElement.getBoundingClientRect().width>0))return null;
+  // 首页壁纸是图片，原生画不出来：不记，下次启动照旧走启动页
+  if(!document.body||document.documentElement.dataset.bsWallpaper==='true'||!(document.documentElement.getBoundingClientRect().width>0))return null;
   const page=homeLayoutColor(getComputedStyle(document.body).backgroundColor)||homeLayoutColor(getComputedStyle(document.documentElement).backgroundColor);
   if(!page||!page.endsWith(',1)'))return null;
   const links=[...document.querySelectorAll(HOME_LAYOUT_CHANNELS)];
