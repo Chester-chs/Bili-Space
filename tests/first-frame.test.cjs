@@ -148,7 +148,7 @@ test('a background video hidden before boot resumes when shown, its opener drops
   assert.match(tabs,/if\(!m\.paused&&!m\.ended\)\{m\.pause\(\);\(window\.__bsEarlyPaused=window\.__bsEarlyPaused\|\|\[\]\)\.push\(m\)\}/);
   assert.match(tabs,/if\(t->opener&&t->opener!=t\)cancelNavigationFeedback\(t->opener->view\);/);
   assert.match(js,/const media=\[\.\.\.resumeMedia,\.\.\.\(window\.__bsEarlyPaused\|\|\[\]\)\]\.filter\(m=>m\.isConnected\);resumeMedia=\[\];window\.__bsEarlyPaused=\[\];/);
-  const prewarm=tabs.slice(tabs.indexOf('void prewarmVideo('),tabs.indexOf('void prewarmVideo(')+900);
+  const start=tabs.indexOf('void prewarmVideo('),prewarm=tabs.slice(start,tabs.indexOf('\n}',start));
   assert.match(prewarm,/spareTab->controller->put_Bounds\(rc\);matchZoom\(spareTab->controller\);/);
   assert.ok(prewarm.indexOf('matchZoom(')<prewarm.indexOf('Navigate('),'sized and zoomed before it navigates');
 });
