@@ -205,7 +205,7 @@ test('hand-over waits for the web layers to show the same thing and never leaves
   // 两层网页一建好就由 DirectComposition 隐藏（不透明度 0），网页本身照常加载
   assert.match(main,/comp::createController\(env,h\);h->Release\(\);homeStart::hold\(\);if\(headerFirst\)chromeHost::create\(env\);/);
   // 不画本地导航时，顶栏层照旧等首页视图建好以后再建（和以前一样）
-  assert.match(main,/const bool headerFirst=homeStart::showing;/);assert.match(main,/wireView\(controller,webview,env\);if\(!headerFirst\)chromeHost::create\(env\);/);
+  assert.match(main,/const bool headerFirst=homeStart::showing;/);assert.match(main,/wireView\(controller,webview,env(?:,[a-z]+)?\);if\(!headerFirst\)chromeHost::create\(env\);/);
   assert.match(startup,/if\(!comp::ready\|\|!comp::hideContent\(\)\)\{dismiss\("windowed web view"\);return;\}/);
   assert.match(composition,/bool hideChrome\(\)\{[^\n]*return true;\}/);
   assert.match(composition,/void clipContentTop\(float top\)/);assert.match(composition,/SetClip\(static_cast<IDCompositionClip\*>\(nullptr\)\)/);
