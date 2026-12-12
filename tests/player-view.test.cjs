@@ -541,22 +541,25 @@ test('native size keeps 1080p sources as they are and upscales smaller ones to t
 });
 
 // Runs frame generation for `seconds` on a display refreshing at `hz` with a `fps` source, delivering source frames into the
-// three slots as onFrame does (the player's clock is media = display time × rate + offset). Returns each drawn output after
-// the first half second: its phase, its position in source frames, and the exact position its display time asks for.
-function cadence({fps,hz,cap,rate=1,offset=0,seconds=4}){
+// three slots as onFrame does (the player's clock is media = display time × rate + offset). `clock` turns a refresh's true
+// time into the timestamp the page is given, `stamp` a frame's true media time into the one the player reports. Returns
+// each drawn output after the first half second: its phase, its position in source frames, the exact position its display
+// time asks for, and the lattice in use.
+function cadence({fps,hz,cap,rate=1,offset=0,seconds=4,clock=now=>now,stamp=media=>media}){
   const library=enhancerLibrary({fiFps:cap}),frame=1/fps,refresh=1000/hz,out=[];
   const e=Object.assign(Object.create(library),{video:{playbackRate:rate,paused:false},current:-1,slots:[{},{},{}],history:0,interpolating:true,clockOffset:offset,
-    present(phase,pair){const b=this.slots[pair],a=this.slots[(pair+2)%3];out.push({phase,at:(a.media+phase*(b.media-a.media))/frame,exact:this.exact,real:phase===0||phase===1});},
+    present(phase,pair){const b=this.slots[pair],a=this.slots[(pair+2)%3];out.push({phase,at:(a.media+phase*(b.media-a.media))/frame,exact:this.exact,real:phase===0||phase===1,lattice:this.lattice});},
     fail(message){throw Error(message);}});
   let next=0;
   for(let k=0;k*refresh<seconds*1000;k++){
     const now=1000+k*refresh,media=now*rate/1000+offset;
     for(;next*frame<=media;next++){
-      if(e.current>=0){(e.sourceGaps||(e.sourceGaps=[])).push(frame);if(e.sourceGaps.length>9)e.sourceGaps.shift();}
-      e.current=e.current<0?0:(e.current+1)%3;e.slots[e.current]={media:next*frame};e.history=Math.min(3,e.history+1);
+      const time=stamp(next*frame);
+      if(e.current>=0){(e.sourceGaps||(e.sourceGaps=[])).push(time-e.slots[e.current].media);if(e.sourceGaps.length>30)e.sourceGaps.shift();}
+      e.current=e.current<0?0:(e.current+1)%3;e.slots[e.current]={media:time};e.history=Math.min(3,e.history+1);
     }
     e.exact=media/frame-1.5;
-    e.onDisplay(now);
+    e.onDisplay(clock(now));
   }
   const settled=out.slice(Math.ceil(out.length/(seconds*2)));
   return {out:settled,steps:settled.slice(1).map((o,i)=>o.at-settled[i].at)};
@@ -597,4 +600,38 @@ test('frame generation keeps whole-number cadences on real frames without uneven
   const uneven=steps.filter(s=>Math.abs(s-step)>.002);
   assert.ok(uneven.length<=2&&uneven.every(s=>Math.abs(s-step)<step+.002),`29.97 fps at 120 Hz: ${uneven}`);
   assert.ok(out.filter(o=>o.real).length>out.length/4-3);
+});
+
+// Page timestamps as Chromium gives them to a page that is not cross-origin isolated: coarsened to 0.1 ms with a random
+// threshold inside each step. Callbacks also jitter by up to `jitter` ms either way. Deterministic for a seed.
+function pageClock({jitter=.2,seed=1}={}){
+  const random=()=>(seed=(seed*1103515245+12345)%2147483648)/2147483648,thresholds=new Map();
+  return now=>{const us=Math.round((now+(random()*2-1)*jitter)*1000),step=Math.floor(us/100)*100;
+    if(!thresholds.has(step))thresholds.set(step,step+Math.floor(random()*100));return (us>=thresholds.get(step)?step+100:step)/1000;};
+}
+
+test('frame generation holds whole-number cadences with coarse, jittery page timestamps',()=>{
+  // A median of 15 raw spacings read 6.9 or 7.0 ms at 144 Hz and 8.3 or 8.4 ms at 120 Hz: 24 fps at 144 Hz was never on
+  // its lattice (no real frame shown at all) and 60 fps at 120 Hz switched it on and off several times a second.
+  // [source fps, display Hz, cap, outputs between real frames (the lattice)]
+  const cases=[[30,60,60,2],[24,60,60,5],[23.976,59.94,60,5],[60,120,120,2],[30,120,120,4],[24,120,120,5],[24,144,144,6],
+    [48,144,144,3],[24,144,60,3],[60,240,240,4],[30,240,240,8],[24,240,240,10],[24,240,144,5]];
+  for(const [fps,hz,cap,period] of cases)for(const seed of [1,2]){
+    const {out,steps}=cadence({fps,hz,cap,offset:.0021*seed,clock:pageClock({seed})}),label=`${fps} fps at ${hz} Hz, cap ${cap}, seed ${seed}`;
+    assert.ok(out.every(o=>o.lattice===period),`${label}: off the lattice ${out.filter(o=>o.lattice!==period).length} times in ${out.length} outputs`);
+    assert.ok(steps.every(s=>Math.abs(s-steps[0])<1e-6),`${label}: uneven steps ${[...new Set(steps.map(s=>s.toFixed(4)))]}`);
+    const real=out.flatMap((o,i)=>o.real?[i]:[]);
+    assert.ok(real.length>=Math.floor(out.length/period)-1,`${label}: ${real.length} real frames in ${out.length} outputs`);
+    assert.ok(real.slice(1).every((n,i)=>n-real[i]===period),`${label}: real frames every ${period} outputs`);
+  }
+  // Media times in whole milliseconds (24 fps as 42, 41, 42 ms) have a median 0.8% long.
+  for(const [fps,hz,period] of [[24,120,5],[24,144,6],[30,120,4],[60,240,4]]){
+    const {out}=cadence({fps,hz,cap:hz,offset:.0063,clock:pageClock(),stamp:t=>Math.round(t*1000)/1000});
+    assert.ok(out.every(o=>o.lattice===period),`${fps} fps at ${hz} Hz with whole-millisecond media times`);
+  }
+  // Ratios 1–2% off a whole-number cadence are not one: on a lattice they would slip an output several times a second.
+  for(const [fps,hz] of [[25,240],[24,165],[25,165],[24,170]]){
+    const {out}=cadence({fps,hz,cap:240,offset:.0063,clock:pageClock()});
+    assert.ok(out.every(o=>!o.lattice),`${fps} fps at ${hz} Hz is not a whole-number cadence`);
+  }
 });

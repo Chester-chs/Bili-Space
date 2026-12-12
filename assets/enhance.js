@@ -4730,7 +4730,7 @@ class VideoEnhancer {
         // Seeking, a stall or a backwards jump starts a fresh pair instead of generating frames across the gap.
         const previous=this.current<0?null:this.slots[this.current],gap=previous?media-previous.media:0;
         if(!previous||gap<=0||gap>.25||this.video.seeking){this.history=0;this.anchor=null;}
-        else if(gap<.12){(this.sourceGaps||(this.sourceGaps=[])).push(gap);if(this.sourceGaps.length>9)this.sourceGaps.shift();}
+        else if(gap<.12){(this.sourceGaps||(this.sourceGaps=[])).push(gap);if(this.sourceGaps.length>30)this.sourceGaps.shift();}
         d.queue.copyExternalImageToTexture({source:this.video},{texture:slot.src},[plan.w,plan.h]);
         const encoder=d.createCommandEncoder();
         if(plan.upscale){if(slot.anime)slot.anime.pass(encoder);else{const pass=encoder.beginRenderPass({colorAttachments:[{view:slot.up.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});pass.setPipeline(this.generalPipeline);pass.setBindGroup(0,slot.general);pass.draw(3);pass.end();}}
@@ -4753,9 +4753,10 @@ class VideoEnhancer {
   }
   onDisplay(now){
     if(this.stopped)return;this.raf=requestAnimationFrame(this.onDisplay);
-    // The display's refresh interval: the median spacing of recent callbacks, measured whether or not frames are generated.
+    // The display's refresh interval comes from the spacing of recent callbacks (two seconds at 60 Hz), measured whether or
+    // not frames are generated.
     const since=now-this.lastDisplay;this.lastDisplay=now;
-    if(since>1&&since<100){(this.refreshes||(this.refreshes=[])).push(since);if(this.refreshes.length>15)this.refreshes.shift();}
+    if(since>1&&since<100){(this.refreshes||(this.refreshes=[])).push(since);if(this.refreshes.length>120)this.refreshes.shift();}
     if(!this.interpolating||this.current<0||this.video.paused||document.hidden)return;
     try{
       // Cap at the chosen rate: on a fast display some refreshes are skipped evenly.
@@ -4772,7 +4773,7 @@ class VideoEnhancer {
   // Time between drawn outputs: the measured refresh, or the whole number of refreshes the cap rule in onDisplay waits for.
   // The cap itself until the display has been measured.
   outputInterval(){
-    const cap=1000/(Number(PREFS.fiFps)||60),refresh=VideoEnhancer.median(this.refreshes);
+    const cap=1000/(Number(PREFS.fiFps)||60),refresh=VideoEnhancer.steady(this.refreshes);
     return refresh?refresh*Math.max(1,Math.ceil(cap*.8/refresh-.01)):cap;
   }
   // The phase to draw between two real frames, given the unclamped time phase `raw`, the pair's media span and the media
@@ -4782,9 +4783,12 @@ class VideoEnhancer {
   // output puts every few outputs exactly on a real frame, which is then drawn unmodified, and the in-between outputs stay
   // evenly spaced. Other ratios (25 or 30 fps at 144, 25 at 120) keep the exact time phase; an output within a tenth of a
   // step of a real frame shows that frame.
+  // Whole-number cadences are within 0.1% of the fraction (29.97 or 59.94 against 120) and the measured intervals within
+  // about 0.2% of the truth, so 0.7% holds them. The common ratios that are not whole-number cadences are at least 1% off
+  // (25 fps at 240 Hz, 24 or 25 at 165, 24 at 170): on a lattice they would slip an output several times a second.
   phaseAt(raw,span,step){
-    const frame=VideoEnhancer.median(this.sourceGaps)||span,ratio=frame/step;
-    let per=0;for(const q of [1,2]){const p=Math.round(ratio*q);if(p>=2&&Math.abs(ratio*q/p-1)<=.005){per=p;break;}}
+    const frame=VideoEnhancer.steady(this.sourceGaps)||span,ratio=frame/step;
+    let per=0;for(const q of [1,2]){const p=Math.round(ratio*q);if(p>=2&&Math.abs(ratio*q/p-1)<=.007){per=p;break;}}
     if(per!==this.lattice){this.lattice=per;this.anchor=null;}
     if(!per){const phase=Math.max(0,Math.min(1,raw)),real=Math.round(phase);return Math.abs(phase-real)<.1*step/span?real:phase;}
     // Lattice units in this pair (twice as many when the player dropped the frame between the two).
@@ -4796,6 +4800,16 @@ class VideoEnhancer {
     return Math.max(0,Math.min(1,whole/units));
   }
   static median(list){if(!list?.length)return 0;const sorted=[...list].sort((x,y)=>x-y);return sorted[sorted.length>>1];}
+  // The steady spacing in a list of intervals: the mean of all of them that lie within a fifth of the recent median, so a
+  // missed refresh or a dropped frame does not count. Page timestamps are coarsened to 0.1 ms and jitter by a fraction of a
+  // millisecond, and media times may be whole milliseconds (24 fps as 42, 41, 42 ms): a median of such spacings is off by
+  // 0.4–1.6% at 120–240 Hz, which hid whole-number cadences. A mean of consecutive spacings is the time they span over
+  // their count, so those errors shrink with the length of the list.
+  static steady(list){
+    const mid=VideoEnhancer.median(list?.slice(-15));if(!mid)return 0;
+    let sum=0,count=0;for(const x of list)if(Math.abs(x-mid)<=mid*.2){sum+=x;count++;}
+    return sum/count;
+  }
   present(phase,pair=this.current){
     const d=this.device,plan=this.plan_;if(!plan||this.current<0)return;
     d.queue.writeBuffer(this.presentUniform,0,new Float32Array([plan.w,plan.h,phase,this.fi&&this.history>1?1:0]));
