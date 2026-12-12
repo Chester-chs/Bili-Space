@@ -106,7 +106,6 @@ test('Windows refuses telemetry and unused scripts but never playback history, r
   const cpp=fs.readFileSync('src/local_shell.hpp','utf8'),rule=cpp.slice(cpp.indexOf('bool unwanted('),cpp.indexOf('bool refuse('));
   assert.match(rule,/data\.bilibili\.com/);assert.match(rule,/value\("hideAds",true\)/);assert.match(rule,/value\("slimPages",true\)/);
   assert.doesNotMatch(rule,/api\.bilibili\.com|fingerprint|player|CaptchaLoader|comment/);
-  const group=fs.readFileSync('src/taskgroup.hpp','utf8');assert.match(group,/GetWindow\(hwnd,GW_OWNER\)/);assert.match(group,/SetParent\(hwnd,parent\)/);
 });
 test('subtitles are offered on every platform; without the built-in downloader the host saves the text',async t=>{
   const html='<!doctype html><html><body><div class="left-container"><div class="bpx-player-container"><video></video></div></div></body></html>';
@@ -123,4 +122,16 @@ test('subtitles are offered on every platform; without the built-in downloader t
     w.BiliSpace.textSaved({id:m.id,ok:true});await delay(20);assert.equal(button.textContent,'已保存');
   }
   for(const file of ['src/macos_main.mm','src/ios_main.m','src/linux_main.py','android/app/src/main/java/top/gvqi/bilispace/MainActivity.java']){const host=fs.readFileSync(file,'utf8');assert.match(host,/save-text/,file);assert.match(host,/textSaved/,file);assert.match(host,/cancelled/,file);}
+});
+test('task manager grouping is off by default, needs a confirmed trial and never uses a clipping or transparent host',async t=>{
+  const group=fs.readFileSync('src/taskgroup.hpp','utf8'),main=fs.readFileSync('src/main.cpp','utf8');
+  assert(main.includes('{"taskGroup",false}'));assert.match(group,/GetTickCount64\(\)<trialUntil/);
+  // 画面取自这些窗口：容器盖不住整个屏幕、或者整体透明，整窗就是黑的
+  assert.match(group,/DwmSetWindowAttribute\(host,cloak/);assert.match(group,/SM_CXVIRTUALSCREEN/);assert.doesNotMatch(group,/SetLayeredWindowAttributes|WS_POPUP,0,0,1,1/);
+  const a=app({url:'https://www.bilibili.com/__bili_space_chrome__',html:'<!doctype html><html><body></body></html>',runtime:{chromeHost:true,platform:'windows'},config:{onboardingSeen:true,languageChosen:true}});t.after(a.close);
+  const {w}=a,s=w.document.querySelector('#bili-space-root').shadowRoot,trials=()=>a.messages.filter(m=>m.type==='task-group-trial').map(m=>m.on),savedOn=()=>a.messages.some(m=>m.type==='config'&&m.value?.taskGroup===true);
+  const flip=()=>{w.BiliSpace.openSettings();s.querySelector('[data-tab=window]').click();s.querySelector('[data-pref=taskGroup]').click();};
+  flip();assert(s.querySelector('#task-group-trial'));assert.deepEqual(trials(),[true]);assert.equal(savedOn(),false);
+  s.querySelector('#task-group-undo').click();assert.deepEqual(trials(),[true,false]);assert.equal(savedOn(),false);assert.equal(s.querySelector('#task-group-trial'),null);
+  flip();s.querySelector('#task-group-keep').click();assert.equal(savedOn(),true);
 });
