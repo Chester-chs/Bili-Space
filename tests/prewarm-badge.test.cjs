@@ -111,3 +111,12 @@ test('a retry of the page the spare already shows reloads it and a click only re
   assert.match(cppBody(cpp,'bool prewarmedFor('),/if\(!spareTab->prewarmReady&&!spareTab->prewarmNavigation\)return false;/);
   assert.match(read('tests/native_prewarm_probe.cpp'),/prewarmLoad\(a,a\)!=PrewarmLoad::reload/);
 });
+
+test('the native preload probe is built and run by the Windows native check that CI runs',()=>{
+  const script=read('scripts/test_accounts50_native.ps1');
+  assert.match(script,/zig\.exe c\+\+ tests\/native_prewarm_probe\.cpp [^\n]*-o verification\/native-prewarm-probe\.exe\nif \(\$LASTEXITCODE\) \{ throw /);
+  assert.match(script,/\n& verification\/native-prewarm-probe\.exe\nif \(\$LASTEXITCODE\) \{ throw /);
+  const dir=path.join(__dirname,'..','.github','workflows');
+  const workflows=fs.readdirSync(dir).filter(f=>/\.ya?ml$/.test(f)).map(f=>read(path.join('.github','workflows',f)));
+  assert.ok(workflows.some(w=>w.includes('./scripts/test_accounts50_native.ps1')),'a workflow runs the native check');
+});

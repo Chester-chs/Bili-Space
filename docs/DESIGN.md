@@ -49,6 +49,7 @@
 - **鸿蒙**：鸿蒙 NEXT 需要 DevEco Studio 和 ArkTS 工程，尚未开始；老鸿蒙（2–4）可以直接装安卓 APK。
 - **测试**：
   - `npm test` 是 node 单元测试。
+  - `scripts/test_accounts50_native.ps1`（Windows CI 会跑）除了多账号加密，也编译运行 `tests/native_prewarm_probe.cpp`，检查首页预加载备用页的导航状态。
   - `Bili-Space.exe --test` 会打开 CDP 端口 9223。它从 `bili-space.local/fixture.html` 启动，需要真实页面的检查要先导航到 bilibili.com。
 
 ## 4. 插件与安全
