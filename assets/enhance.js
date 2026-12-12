@@ -4961,9 +4961,6 @@ function boot(){
         if((r.attributeName==='style'||r.attributeName==='hidden')&&!target.matches(FEED_CARD))return false;
         if(!target.closest('.bili-feed4-layout'))return false;
         if(r.attributeName==='id')return target.id==='slide_ad'||inAdCard(target);
-        // B站 adds spm_id_from to a link on its first click or right-click.
-        if(r.attributeName==='href'||r.attributeName==='data-target-url')
-          return !!target.closest(FEED_CARD)&&withoutSpm(r.oldValue)!==withoutSpm(target.getAttribute(r.attributeName));
         return r.attributeName!=='class'||target.matches(FEED_CARD)||target.matches(AD_LABEL)||target.matches(AD_SELECTOR)||inAdCard(target);
       }
       if(target?.closest('.basic-desc-info,.desc-info-text,#v_desc .info,'+AD_LABEL))return true;
@@ -4980,8 +4977,16 @@ function boot(){
     // Ignore its presentation changes without discarding other mutations in that batch.
     const changes=records.filter(needsScan);
     if(changes.length)scheduleScan(appendedHomeCards(changes));
-  });observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeOldValue:true,
-    attributeFilter:['class','style','hidden','id','href','data-target-url','data-ad-label','src']});
+  });observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,
+    attributeFilter:['class','style','hidden','id','data-ad-label','src']});
+  // Links need their old value. Asking for old values above would also copy the inline style
+  // on every player and danmaku style change, so links get an observer of their own.
+  new MutationObserver(records=>{
+    if(document.documentElement.dataset.bsPage!=='home')return;
+    // B站 adds spm_id_from to a link on its first click or right-click; the carousel rotates its own link.
+    if(records.some(r=>r.target.closest(FEED_CARD)&&r.target.closest('.bili-feed4-layout')&&!r.target.closest('.recommended-swipe')&&
+      withoutSpm(r.oldValue)!==withoutSpm(r.target.getAttribute(r.attributeName))))scheduleScan();
+  }).observe(document.body,{subtree:true,attributes:true,attributeOldValue:true,attributeFilter:['href','data-target-url']});
   mediaTheme.addEventListener('change',applyPreferences);
   document.addEventListener('pointerdown',applyAudioBoost,{passive:true});document.addEventListener('keydown',applyAudioBoost);document.addEventListener('loadedmetadata',applyAudioBoost,true);window.addEventListener('pagehide',stopSoundBalance);window.addEventListener('pageshow',applyAudioBoost);
   const controls=document.createElement('div');controls.className='bs-pip-controls';controls.innerHTML='<button type="button" aria-label="返回客户端" title="返回客户端"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M3 3l7 7M14 3h7v18H3v-7"/></svg></button><button class="bs-pip-play" type="button" data-paused="true" aria-label="播放" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pip-play-glyph" d="M8 5l11 7-11 7z"/><g class="pip-pause-glyph"><path d="M7 5v14M17 5v14"/></g></svg></button>';

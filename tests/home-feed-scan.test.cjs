@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const {app} = require('./ui-harness.cjs');
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 260));
@@ -173,4 +174,11 @@ test('B站 adding spm_id_from to a clicked card link does not rescan the feed, a
   link.setAttribute('href', 'https://cm.bilibili.com/cm/api/fees/pc/sync/v2?spm_id_from=333.1007.tianma.1-1-1.click');
   await settle();
   assert.equal(old.dataset.bsAd, 'true');
+});
+
+test('only link attributes are observed with their old values', () => {
+  // Old values of class or style would be copied on every player and danmaku style change.
+  const source = fs.readFileSync('assets/enhance.js', 'utf8');
+  const filters = [...source.matchAll(/attributeOldValue:true[^}]*?attributeFilter:\[([^\]]*)\]/g)].map(m => m[1]);
+  assert.deepEqual(filters, ["'href','data-target-url'"]);
 });
