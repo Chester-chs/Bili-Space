@@ -544,11 +544,11 @@ test('native size keeps 1080p sources as they are and upscales smaller ones to t
 // three slots as onFrame does (the player's clock is media = display time × rate + offset). `clock` turns a refresh's true
 // time into the timestamp the page is given, `stamp` a frame's true media time into the one the player reports. Returns
 // each drawn output after the first half second: its phase, its position in source frames, the exact position its display
-// time asks for, and the lattice in use.
+// time asks for, the lattice in use and the page time it was drawn at.
 function cadence({fps,hz,cap,rate=1,offset=0,seconds=4,clock=now=>now,stamp=media=>media}){
   const library=enhancerLibrary({fiFps:cap}),frame=1/fps,refresh=1000/hz,out=[];
   const e=Object.assign(Object.create(library),{video:{playbackRate:rate,paused:false},current:-1,slots:[{},{},{}],history:0,interpolating:true,clockOffset:offset,
-    present(phase,pair){const b=this.slots[pair],a=this.slots[(pair+2)%3];out.push({phase,at:(a.media+phase*(b.media-a.media))/frame,exact:this.exact,real:phase===0||phase===1,lattice:this.lattice});},
+    present(phase,pair){const b=this.slots[pair],a=this.slots[(pair+2)%3];out.push({phase,at:(a.media+phase*(b.media-a.media))/frame,exact:this.exact,real:phase===0||phase===1,lattice:this.lattice,time:this.lastPresent});},
     fail(message){throw Error(message);}});
   let next=0;
   for(let k=0;k*refresh<seconds*1000;k++){
@@ -633,5 +633,17 @@ test('frame generation holds whole-number cadences with coarse, jittery page tim
   for(const [fps,hz] of [[25,240],[24,165],[25,165],[24,170]]){
     const {out}=cadence({fps,hz,cap:240,offset:.0063,clock:pageClock()});
     assert.ok(out.every(o=>!o.lattice),`${fps} fps at ${hz} Hz is not a whole-number cadence`);
+  }
+});
+
+test('frame generation draws after the refreshes it plans for when the display runs at 1.25 times the cap',()=>{
+  // 75 Hz with the 60 cap (150 with 120, 180 with 144, 300 with 240) plans one output per refresh, but the cap rule waited
+  // 0.8 of the cap's interval, exactly one refresh: outputs came after one or two refreshes at random.
+  // [display Hz, cap, refreshes between outputs]
+  for(const [hz,cap,every] of [[75,60,1],[150,120,1],[180,144,1],[300,240,1],[144,120,1],[120,60,2],[144,60,2],[240,144,2]])for(const clock of [undefined,pageClock()]){
+    const {out,steps}=cadence({fps:30,hz,cap,offset:.0041,clock}),step=30*every/hz,label=`${hz} Hz, cap ${cap}${clock?', page clock':''}`;
+    const gaps=out.slice(1).map((o,i)=>Math.round((o.time-out[i].time)*hz/1000));
+    assert.ok(gaps.every(g=>g===every),`${label}: drawn after ${[...new Set(gaps)]} refreshes`);
+    if(!clock)assert.ok(steps.every(s=>Math.abs(s-step)<step*.1+1e-9),`${label}: steps of ${[...new Set(steps.map(s=>s.toFixed(3)))]} frames instead of ${step}`);
   }
 });

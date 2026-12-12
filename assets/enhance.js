@@ -4759,21 +4759,24 @@ class VideoEnhancer {
     if(since>1&&since<100){(this.refreshes||(this.refreshes=[])).push(since);if(this.refreshes.length>120)this.refreshes.shift();}
     if(!this.interpolating||this.current<0||this.video.paused||document.hidden)return;
     try{
-      // Cap at the chosen rate: on a fast display some refreshes are skipped evenly.
-      const cap=1000/(Number(PREFS.fiFps)||60);if(now-(this.lastPresent||0)<cap*.8)return;this.lastPresent=now;
+      // Cap at the chosen rate: on a fast display whole refreshes are skipped evenly, exactly as many as outputInterval plans
+      // for (half a refresh of slack). Until the display has been measured, an output waits most of the cap's interval.
+      const refresh=VideoEnhancer.steady(this.refreshes),interval=this.outputInterval(refresh);
+      if(now-(this.lastPresent||0)<(refresh?interval-refresh/2:interval*.8))return;this.lastPresent=now;
       if(this.history<2){this.present(1,this.current);return;}
       const newest=this.current,b=this.slots[newest],a=this.slots[(newest+2)%3],dur=b.media-a.media;
       if(!(dur>.002&&dur<.12)){this.present(1,newest);return;}
       const rate=this.video.playbackRate||1,target=now*rate/1000+(this.clockOffset||0)-1.5*dur;
       let pair=newest;if(target<a.media&&this.history>=3)pair=(newest+2)%3;
       const nb=this.slots[pair],na=this.slots[(pair+2)%3],span=Math.max(.001,nb.media-na.media);
-      this.present(this.phaseAt((target-na.media)/span,span,this.outputInterval()*rate/1000),pair);
+      this.present(this.phaseAt((target-na.media)/span,span,interval*rate/1000),pair);
     }catch(e){this.fail(e?.message||String(e));}
   }
-  // Time between drawn outputs: the measured refresh, or the whole number of refreshes the cap rule in onDisplay waits for.
-  // The cap itself until the display has been measured.
-  outputInterval(){
-    const cap=1000/(Number(PREFS.fiFps)||60),refresh=VideoEnhancer.steady(this.refreshes);
+  // Time between drawn outputs: the measured refresh times the whole number of refreshes the cap allows, which onDisplay
+  // waits for. At least one, and a cap may be passed by up to a quarter: 120 on a 144 Hz display, or 60 on a 75 Hz one,
+  // draws every refresh. The cap itself until the display has been measured.
+  outputInterval(refresh=VideoEnhancer.steady(this.refreshes)){
+    const cap=1000/(Number(PREFS.fiFps)||60);
     return refresh?refresh*Math.max(1,Math.ceil(cap*.8/refresh-.01)):cap;
   }
   // The phase to draw between two real frames, given the unclamped time phase `raw`, the pair's media span and the media
