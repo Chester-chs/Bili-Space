@@ -1930,10 +1930,26 @@ function installTV(){if(deviceKind()!=='tv'||window.__bsTV)return;window.__bsTV=
   let lastUrl=location.href;setInterval(()=>{if(location.href!==lastUrl){lastUrl=location.href;cur=null;zone=pageKind()==='video'?'player':'header';ring.removeAttribute('data-on');}else place();},400);
   if(pageKind()==='video')zone='player';}
 // 首页预加载：鼠标在视频卡片上停 0.3 秒，就让客户端用后台备用页把这个视频先打开（不播放）；点进去直接显示，几乎不用等
-function installHomePrewarm(){if(!PAGE_VIEW||typeof RUNTIME==='undefined')return;let timer=0,last='';
-  document.addEventListener('pointerover',e=>{if(!PREFS.homePreload||pageKind()!=='home')return;const a=e.target.closest?.('.bili-video-card a[href*="/video/BV"],.feed-card a[href*="/video/BV"]');if(!a)return;
-    const url=a.href;if(url===last)return;clearTimeout(timer);timer=setTimeout(()=>{last=url;native('prewarm-video',{url});},300);},{passive:true});
-  document.addEventListener('pointerout',e=>{if(e.target.closest?.('.bili-video-card,.feed-card')&&!e.relatedTarget?.closest?.('.bili-video-card,.feed-card'))clearTimeout(timer);},{passive:true});}
+function installHomePrewarm(){
+  if(!PAGE_VIEW||typeof RUNTIME==='undefined')return;
+  let timer=0;
+  const enabled=()=>PREFS.homePreload&&pageKind()==='home';
+  const link=node=>node?.closest?.('.bili-video-card a[href*="/video/BV"],.feed-card a[href*="/video/BV"]');
+  document.addEventListener('pointerover',e=>{
+    if(!enabled())return;
+    const a=link(e.target);if(!a||a===link(e.relatedTarget))return;
+    clearTimeout(timer);
+    const url=a.href,key=url.match(/\/video\/(BV[a-zA-Z0-9]{10})/)?.[1];
+    // Only the host knows if the spare view accepted the request or has since released it.
+    if(!key||prewarmStates.has(key))return;
+    timer=setTimeout(()=>{
+      if(enabled()&&a.isConnected&&a.href===url&&!prewarmStates.has(key))native('prewarm-video',{url});
+    },300);
+  },{passive:true});
+  document.addEventListener('pointerout',e=>{
+    const a=link(e.target);if(a&&a!==link(e.relatedTarget))clearTimeout(timer);
+  },{passive:true});
+}
 function prewarmShown(){window.__bsPrewarmRelease?.();}
 // 首页预加载的状态标记：开着「首页预加载」时，每个视频封面右上角一个小标记——还没缓存好是转圈，
 // 已经在后台打开好（点进去直接显示）是绿色勾。状态由客户端在预加载开始、完成、释放时告诉页面。

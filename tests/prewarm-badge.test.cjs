@@ -3,3 +3,79 @@ const feed='<body><div class="bili-feed4-layout"><div class="feed2"><div class="
 const states=a=>[...a.w.document.querySelectorAll('.bs-pw-badge')].map(b=>b.dataset.state);
 test('home preload marks every cover: dot when not cached, spinner while caching, green check once ready',()=>{const a=app({html:feed,config:{homePreload:true}});try{a.w.BiliSpace.prewarmState('BV1zz411c7mD','none');assert.deepEqual(states(a),['idle','idle']);a.w.BiliSpace.prewarmState('BV1cjHK6GEJE','loading');assert.deepEqual(states(a),['loading','idle']);a.w.BiliSpace.prewarmState('BV1cjHK6GEJE','ready');assert.deepEqual(states(a),['ready','idle']);assert.ok(a.w.document.querySelector('.bs-pw-badge[data-state=ready] svg'));a.w.BiliSpace.prewarmState('BV1cjHK6GEJE','none');assert.deepEqual(states(a),['idle','idle']);}finally{a.close();}});
 test('no preload badges when home preload is off',()=>{const a=app({html:feed});try{a.w.BiliSpace.prewarmState('BV1cjHK6GEJE','ready');assert.deepEqual(states(a),[]);}finally{a.close();}});
+
+function hoverFeed(t){
+  const a=app({html:feed,config:{homePreload:true},runtime:{platform:'windows',chromeHost:true}});
+  t.after(a.close);
+  const {w,messages}=a, links=[...w.document.querySelectorAll('.bili-video-card a')];
+  const requests=()=>messages.filter(m=>m.type==='prewarm-video').map(m=>m.url);
+  // Advance the hover delay without advancing the page's background timers.
+  const pending=new Map(), schedule=w.setTimeout.bind(w), cancel=w.clearTimeout.bind(w);
+  let next=0;
+  w.setTimeout=(fn,ms,...args)=>{
+    if(ms!==300)return schedule(fn,ms,...args);
+    pending.set(--next,()=>fn(...args));return next;
+  };
+  w.clearTimeout=id=>{if(!pending.delete(id))cancel(id);};
+  function dwell(){
+    for(const [id,run] of [...pending])if(pending.delete(id))run();
+  }
+  function move(from,to){
+    if(from)from.dispatchEvent(new w.MouseEvent('pointerout',{bubbles:true,relatedTarget:to}));
+    if(to)to.dispatchEvent(new w.MouseEvent('pointerover',{bubbles:true,relatedTarget:from}));
+  }
+  return {w,links,requests,dwell,move};
+}
+
+test('a released card can warm again while loading and ready cards stay deduplicated',t=>{
+  const {w,links:[card],requests,dwell,move}=hoverFeed(t);
+  const hover=()=>{move(null,card);dwell();move(card,null);};
+  hover();
+  for(const state of ['loading','ready']){
+    w.BiliSpace.prewarmState('BV1cjHK6GEJE',state);
+    hover();
+    assert.deepEqual(requests(),[card.href],state);
+  }
+  w.BiliSpace.prewarmState('BV1cjHK6GEJE','none');
+  hover();
+  assert.deepEqual(requests(),[card.href,card.href]);
+});
+
+test('a hover ignored before the spare view is available can retry on re-entry',t=>{
+  const {links:[card],requests,dwell,move}=hoverFeed(t);
+  move(null,card);dwell();
+  move(card,null);move(null,card);dwell();
+  assert.deepEqual(requests(),[card.href,card.href]);
+});
+
+test('moving quickly between cards warms only the last one and leaving cancels the wait',t=>{
+  const {w,links:[first,second],requests,dwell,move}=hoverFeed(t);
+  move(null,first);move(first,second);
+  assert.deepEqual(requests(),[]);
+  dwell();
+  assert.deepEqual(requests(),[second.href]);
+  w.BiliSpace.prewarmState('BV1xx411c7mD','ready');
+  move(second,first);move(first,second);dwell();
+  move(second,first);move(first,null);dwell();
+  assert.deepEqual(requests(),[second.href]);
+});
+
+test('disabling preload during a hover prevents the pending request',t=>{
+  const {w,links:[card],requests,dwell,move}=hoverFeed(t);
+  move(null,card);
+  w.BiliSpace.acceptConfig({homePreload:false});
+  dwell();
+  assert.deepEqual(requests(),[]);
+});
+
+test('a recycled or removed card cannot send its previous video URL',t=>{
+  const {links:[first,second],requests,dwell,move}=hoverFeed(t);
+  move(null,first);
+  first.href=second.href;
+  dwell();
+  assert.deepEqual(requests(),[]);
+  move(first,second);
+  second.remove();
+  dwell();
+  assert.deepEqual(requests(),[]);
+});
