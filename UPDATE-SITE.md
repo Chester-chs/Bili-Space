@@ -21,7 +21,7 @@
 ## 最简单部署：Cloudflare Worker + R2
 
 也可用自己的 Nginx/静态服务器，把 public 里的文件按原目录放在 HTTPS 域名下即可。
-以下方案用 Worker 从 R2 读取网站和 ZIP，不依赖 GitHub 跳转，也不把大包塞进 Worker 代码。
+以下方案用 Worker 从 R2 读取更新清单和 ZIP（只做接口，不再提供网页），不依赖 GitHub 跳转，也不把大包塞进 Worker 代码。
 Cloudflare 账户可能要求开通 R2；请先查看其计费与额度，不保证全部免费。
 
 1. 确保你拥有 gvqi.top，并已接入 Cloudflare DNS。
@@ -30,13 +30,10 @@ Cloudflare 账户可能要求开通 R2；请先查看其计费与额度，不保
 4. Worker → Settings → Bindings：添加 R2 bucket，变量名 **RELEASES**，选择上面的桶。
 5. Worker → Settings → Domains & Routes：添加 Custom Domain **bili.gvqi.top**。等待证书和 DNS 生效；若有同名冲突记录，先检查再调整，勿误删其他服务。
 6. 将 `update-site/public` 的内容上传到 R2，**对象键必须如下，不能额外带 public/ 前缀**：
-   - `index.html`
-   - `site.js`
-   - `site.css`
    - `releases/Bili-Space-0.1.35-win64.zip`
    - `updates/windows-x64.json`
 7. **先上传 ZIP，最后上传清单**。清单使用 no-store，旧 ZIP 地址保持不可变。
-8. 浏览器打开首页及清单地址确认，再到客户端点击“检查更新”。清单指向 0.1.35 时当前客户端应显示最新版本。
+8. 浏览器打开清单地址确认，再到客户端点击“检查更新”。清单指向 0.1.35 时当前客户端应显示最新版本。
 
 也可从 update-site 目录用 Wrangler（命令供你自己运行，此次没有执行部署）：
 
@@ -44,9 +41,6 @@ Cloudflare 账户可能要求开通 R2；请先查看其计费与额度，不保
 npx wrangler login
 npx wrangler r2 bucket create bili-space-releases
 npx wrangler deploy
-npx wrangler r2 object put bili-space-releases/index.html --file public/index.html --remote
-npx wrangler r2 object put bili-space-releases/site.js --file public/site.js --remote
-npx wrangler r2 object put bili-space-releases/site.css --file public/site.css --remote
 npx wrangler r2 object put bili-space-releases/releases/Bili-Space-0.1.35-win64.zip --file public/releases/Bili-Space-0.1.35-win64.zip --remote
 npx wrangler r2 object put bili-space-releases/updates/windows-x64.json --file public/updates/windows-x64.json --remote
 ```
