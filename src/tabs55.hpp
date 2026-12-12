@@ -139,8 +139,11 @@ void revealPendingTab(Tab* t){
     t->pendingShow=false;Tab* from=activeTab;
     if(from&&from!=t->opener&&from!=t){
         t->controller->put_IsVisible(FALSE);
-        // The page may still be before DOMContentLoaded (its player can start earlier), when BiliSpace does not exist yet.
-        t->view->ExecuteScript(L"window.BiliSpace?.tabHidden?window.BiliSpace.tabHidden():document.querySelectorAll('video,audio').forEach(m=>{try{m.pause()}catch{}})",nullptr);
+        // The page may still be before DOMContentLoaded (its player can start earlier), when BiliSpace does not exist yet:
+        // the media paused here are remembered and resumed by tabShown once the tab is shown.
+        t->view->ExecuteScript(L"window.BiliSpace?.tabHidden?window.BiliSpace.tabHidden():document.querySelectorAll('video,audio').forEach(m=>{try{if(!m.paused&&!m.ended){m.pause();(window.__bsEarlyPaused=window.__bsEarlyPaused||[]).push(m)}}catch{}})",nullptr);
+        // The page that opened it keeps no "opening video" cover for a video that stays in the background.
+        if(t->opener&&t->opener!=t)cancelNavigationFeedback(t->opener->view);
         if(memoryPressure)tabMemoryHint(t,true);
         return;
     }
@@ -195,6 +198,7 @@ void dropPrewarm(){if(!spareTab||spareTab->prewarmKey.empty())return;dropSpare()
 void prewarmVideo(const std::wstring& uri){
     if(memoryPressure||uri.size()>4096||!trusted(uri)||!spareTab||!spareTab->warm||!spareTab->view)return;auto key=videoTabKey(uri);if(key.empty()||spareTab->prewarmKey==key)return;
     for(auto t:videoTabs())if(t->key==key)return;
+    {RECT rc{};GetClientRect(windowHandle,&rc);spareTab->controller->put_Bounds(rc);matchZoom(spareTab->controller);} // the window may have changed since the spare was made
     if(!spareTab->prewarmKey.empty())notifyPrewarm(spareTab->prewarmKey,"none");spareTab->prewarmKey=key;notifyPrewarm(key,"loading");auto target=uri.substr(0,uri.find(L'#'))+L"#bs-prewarm";spareTab->view->Navigate(target.c_str());SetTimer(windowHandle,prewarmDropTimer,45000,nullptr);if(testing)log("spare prewarm "+utf8(key));
 }
 // Windows computes the low-memory threshold. Sample its notification on the UI thread so WebView calls stay in their apartment.

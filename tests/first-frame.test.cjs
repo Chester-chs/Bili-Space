@@ -121,7 +121,7 @@ test('narrow resource filters still cover every host the slim-page blocker refus
 test('a routed video click survives its page losing focus, and background views never autoplay unseen',()=>{
   const main=fs.readFileSync('src/main.cpp','utf8'),tabs=fs.readFileSync('src/tabs55.hpp','utf8');
   assert.match(main,/const bool routed=!videoTabKey\(uri\)\.empty\(\)&&routeTabNavigation\(webview,uri\);\s*if\(!routed&&viewScopeActive\)webview->Navigate\(uri\.c_str\(\)\);/);
-  assert.match(tabs,/put_IsVisible\(FALSE\);[\s\S]{0,200}window\.BiliSpace\?\.tabHidden\?window\.BiliSpace\.tabHidden\(\):document\.querySelectorAll\('video,audio'\)/);
+  assert.match(tabs,/put_IsVisible\(FALSE\);[\s\S]{0,400}window\.BiliSpace\?\.tabHidden\?window\.BiliSpace\.tabHidden\(\):document\.querySelectorAll\('video,audio'\)/);
   assert.match(tabs,/t==activeTab\|\|t->opener!=activeTab\|\|/);
 });
 test('bundled bilibili scripts keep the V8 code cache and content views hide their header copy from the start',()=>{
@@ -136,6 +136,16 @@ test('spare and new video views load at the zoom of the visible page',()=>{
   const main=fs.readFileSync('src/main.cpp','utf8'),tabs=fs.readFileSync('src/tabs55.hpp','utf8');
   assert.match(tabs,/void matchZoom\(ICoreWebView2Controller\* c\)\{if\(c&&zoomApplied>0\)c->put_ZoomFactor\(zoomApplied\);\}/);
   // spare creation, prepared spare and a new view are sized and zoomed before their first navigation
-  assert.equal((tabs.match(/put_Bounds\(rc\);matchZoom\(/g)||[]).length,3);
+  // spare creation, prepared spare, a new view, and the spare before a hover prewarm
+  assert.equal((tabs.match(/put_Bounds\(rc\);matchZoom\(/g)||[]).length,4);
   assert.match(main,/if\(!zoomDeferred&&spareTab&&spareTab->controller&&spareTab->controller!=controller\)matchZoom\(spareTab->controller\);/);
+});
+test('a background video hidden before boot resumes when shown, its opener drops the cover, and prewarm uses the current size and zoom',()=>{
+  const tabs=fs.readFileSync('src/tabs55.hpp','utf8'),js=fs.readFileSync('assets/enhance.js','utf8');
+  assert.match(tabs,/if\(!m\.paused&&!m\.ended\)\{m\.pause\(\);\(window\.__bsEarlyPaused=window\.__bsEarlyPaused\|\|\[\]\)\.push\(m\)\}/);
+  assert.match(tabs,/if\(t->opener&&t->opener!=t\)cancelNavigationFeedback\(t->opener->view\);/);
+  assert.match(js,/const media=\[\.\.\.resumeMedia,\.\.\.\(window\.__bsEarlyPaused\|\|\[\]\)\]\.filter\(m=>m\.isConnected\);resumeMedia=\[\];window\.__bsEarlyPaused=\[\];/);
+  const prewarm=tabs.slice(tabs.indexOf('void prewarmVideo('),tabs.indexOf('void prewarmVideo(')+900);
+  assert.match(prewarm,/spareTab->controller->put_Bounds\(rc\);matchZoom\(spareTab->controller\);/);
+  assert.ok(prewarm.indexOf('matchZoom(')<prewarm.indexOf('Navigate('),'sized and zoomed before it navigates');
 });
