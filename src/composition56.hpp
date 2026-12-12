@@ -153,8 +153,11 @@ void clearUnder(bool keepPage){
 IDCompositionEffectGroup* chromeFade{};
 void fadeChrome(float from,float to,double seconds){if(!ready||!chromeLayer)return;if(!chromeFade&&FAILED(device->CreateEffectGroup(&chromeFade)))return;
     if(auto a=easeOut(from,to,seconds)){chromeFade->SetOpacity(a);a->Release();}else chromeFade->SetOpacity(to);chromeLayer->SetEffect(chromeFade);device->Commit();}
-void hideChrome(){if(!ready||!chromeLayer)return;if(!chromeFade&&FAILED(device->CreateEffectGroup(&chromeFade)))return;chromeFade->SetOpacity(0.f);chromeLayer->SetEffect(chromeFade);device->Commit();}
+bool hideChrome(){if(!ready||!chromeLayer)return false;if(!chromeFade&&FAILED(device->CreateEffectGroup(&chromeFade)))return false;chromeFade->SetOpacity(0.f);chromeLayer->SetEffect(chromeFade);device->Commit();return true;}
 void settleChrome(){if(ready&&chromeLayer){chromeLayer->SetEffect(nullptr);device->Commit();}}
+// 启动时页面层可以先露出顶栏以下的部分，顶栏那一条仍由窗口自己的本地绘制占着（见 home_start.hpp）。
+void clipContentTop(float top){if(!ready||!contentLayer)return;contentLayer->SetClip(D2D_RECT_F{-65536.f,top,65536.f,65536.f});device->Commit();}
+void unclipContent(){if(!ready||!contentLayer)return;contentLayer->SetClip(static_cast<IDCompositionClip*>(nullptr));device->Commit();}
 // After the motion the effect and transform are removed, so the page draws straight to the screen again.
 void settleContent(){if(!ready||!contentLayer)return;contentLayer->SetEffect(nullptr);contentLayer->SetTransform(static_cast<IDCompositionTransform*>(nullptr));device->Commit();}
 // Windows' own "Text size" setting (Accessibility) enlarges web content in ordinary hosting; visual hosting sets the

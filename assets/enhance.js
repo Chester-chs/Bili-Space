@@ -479,7 +479,7 @@ function redirectWatchlater(){if(CHROME_VIEW||PREFS.watchlaterOpen!=='video')ret
 function syncRoute(){
   if(redirectWatchlater())return;
   const key=(chromeLocation||location).href,kind=pageKind();
-  document.documentElement.dataset.bsPage=kind;if(CONTENT_VIEW)document.documentElement.dataset.bsHosted='true';syncFeedRoll();
+  document.documentElement.dataset.bsPage=kind;if(CONTENT_VIEW)document.documentElement.dataset.bsHosted='true';syncFeedRoll();scheduleHomeLayout();
   if(kind!=='home')document.documentElement.dataset.bsBannerUnderlap='false';
   if(shadow){syncNavigationControls();syncHeaderBrand();$('.upload',shadow).hidden=!PREFS.headerUpload||kind!=='home';
     // 左下角设置按钮只在首页显示（手机上它是底部标签栏的一格，一直在）
@@ -1365,7 +1365,7 @@ function syncFeedFilter(){
 let pageScrolled=false;
 function syncFeedRoll(){if(!CHROME_VIEW||!shadow)return;const button=$('#feed-roll',shadow),top=$('#page-top',shadow);if(!button||!top)return;const home=pageKind(chromeLocation||location)==='home';
   if(button.hidden===!home&&top.hidden===!(home&&pageScrolled))return;button.hidden=!home;top.hidden=!(home&&pageScrolled);reportChromeLayout();}
-function setPageScrolled(on){if(!CHROME_VIEW)return;pageScrolled=!!on;syncFeedRoll();}
+function setPageScrolled(on){if(!CHROME_VIEW)return;pageScrolled=!!on;syncFeedRoll();scheduleHomeLayout();}
 // The page tells the client's layer when it has scrolled far enough for 顶部 to be worth showing (and again when it comes to the front).
 function watchPageScroll(){if(!CONTENT_VIEW)return;let was=null,frame=0;const check=()=>{frame=0;const past=scrollY>innerHeight*.6;if(past!==was){was=past;native('page-scrolled',{past});}};
   addEventListener('scroll',()=>{if(!frame)frame=requestAnimationFrame(check);},{passive:true});document.addEventListener('visibilitychange',()=>{if(!document.hidden){was=null;check();}});check();}
@@ -4695,7 +4695,7 @@ function chromeActive(state){
     const was=navigationState||{back:false,forward:false};
     navigationState=chromeDirection?{back:was.back||!!chromeAssume.back,forward:was.forward||!!chromeAssume.forward}:{back:true,forward:false};chromeHoldControls=false;
     chromeDirection=null;
-  }else{navigationState={back:!!state.back||!!chromeAssume.back,forward:!!state.forward||!!chromeAssume.forward};chromeHoldControls=false;}chromeLocation=next;syncRoute();syncNavigationControls();reportChromeLayout();
+  }else{navigationState={back:!!state.back||!!chromeAssume.back,forward:!!state.forward||!!chromeAssume.forward};chromeHoldControls=false;}chromeLocation=next;syncRoute();syncNavigationControls();reportChromeLayout();scheduleHomeLayout();
 }
 let chromeLayoutKey='',chromeLayoutFrame,webFullscreen=false,immersive=false;
 // The player's web fullscreen fills the page; the floating buttons of the header would cover its controls.
@@ -4801,6 +4801,212 @@ function reportChromeLayout(){
     const key=JSON.stringify([rects,modal]);if(key===chromeLayoutKey)return;chromeLayoutKey=key;native('chrome-layout',{rects,modal});
   });
 }
+/* 启动时的本地导航（Windows，见 src/home_start.hpp）：顶栏层记下顶栏，首页记下顶部的频道按钮，各自把屏幕上真正画出来的
+   样子交给原生：每一项的物理像素位置、文字、颜色、圆角、字号、字重、字体和去处。原生存起来，下次启动时窗口、缩放、主题、
+   语言和下面这些设置都一样，才在网页出来之前照着画、接点击；这边量出来的和记录一致时交接。
+   只在记下的内容变了才发：页面刚打开的几秒里约 80ms 合并一次（交接靠它），之后 500ms，改窗口大小停下后再量。
+   页面不在顶部时不量，也不随滚动发。不记账号头像、昵称、时钟和推荐。 */
+const HOME_LAYOUT_PREFS=['theme','accent','font','language','zoom','autoZoom','autoZoomTarget','showChannels','homeBanner','categorySelection','categoryPreset','feedMargin','feedColumns','feedFixedColumns','searchWidth','trafficLights','logoAutoHide','showClock','experimentalFrost','hideAds','slimPages','wallpaper','wallpaperDim','pluginsDisabled','headerHome','headerSwipe','headerDynamic','headerHistory','headerBrand','headerSearch','headerFavorites','headerWatchlater','headerMessages','headerUpload','headerAccount','headerBack'];
+const HOME_LAYOUT_FONTS=['BiliDouyin','Microsoft YaHei UI','Microsoft YaHei','Segoe UI'];
+const HOME_LAYOUT_CHANNELS='.channel-items__left a,.channel-link,.bili-header__channel a,.channel-container a,.header-channel a';
+var homeLayoutBorn=performance.now(),homeLayoutSent='',homeLayoutTimer=0,homeLayoutRetries=0,homeLayoutCanvas=null,homeLayoutTopWait=false;
+function homeLayoutEnabled(){return CHROME_HOST&&NATIVE_PLATFORM==='windows'&&!(typeof RUNTIME!=='undefined'&&RUNTIME.legacyWin7)&&deviceKind()==='desktop';}
+function scheduleHomeLayout(delay,retry=false){
+  if(!homeLayoutEnabled())return;if(!retry)homeLayoutRetries=0;clearTimeout(homeLayoutTimer);
+  homeLayoutTimer=setTimeout(sendHomeLayout,delay??(performance.now()-homeLayoutBorn<6000?80:500));
+}
+function sendHomeLayout(){
+  homeLayoutTimer=0;let layout=null;
+  try{layout=CHROME_VIEW?measureHomeHeader():measureHomeChannels();}catch{layout=null;}
+  if(!layout)return;
+  // 正在动画、鼠标停在上面或字体还在加载：过一会儿再量
+  if(layout.retry){if(++homeLayoutRetries<=15)scheduleHomeLayout(400,true);return;}
+  const key=JSON.stringify([layout,HOME_LAYOUT_PREFS.map(k=>PREFS[k])]);if(key===homeLayoutSent)return;
+  homeLayoutSent=key;native('home-layout',layout);
+}
+// 计算样式里的颜色统一成 rgba(r,g,b,a)；color-mix() 的结果是 color(srgb …)。'' 是透明，null 是认不出的格式。
+function homeLayoutColor(value,opacity=1){
+  const v=String(value||'').trim().toLowerCase();if(!v||v==='transparent'||v==='none')return '';
+  let m=v.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%)?)?\s*\)$/),r,g,b,a=1;
+  if(m){r=+m[1];g=+m[2];b=+m[3];if(m[4]!==undefined)a=m[5]?m[4]/100:+m[4];}
+  else if((m=v.match(/^color\(srgb\s+([\d.e+-]+)\s+([\d.e+-]+)\s+([\d.e+-]+)(?:\s*\/\s*([\d.]+)(%)?)?\s*\)$/))){r=m[1]*255;g=m[2]*255;b=m[3]*255;if(m[4]!==undefined)a=m[5]?m[4]/100:+m[4];}
+  else return null;
+  a*=opacity;if(![r,g,b,a].every(Number.isFinite))return null;if(a<.004)return '';
+  const c=x=>Math.max(0,Math.min(255,Math.round(x)));return 'rgba('+c(r)+','+c(g)+','+c(b)+','+Math.round(Math.min(1,a)*1000)/1000+')';
+}
+function homeLayoutChain(el,read){let n=el;for(let i=0;n&&n.nodeType===1&&i<64;i++){read(getComputedStyle(n));n=n.parentElement||n.getRootNode?.().host||null;}}
+// 顶栏用 CSS zoom 跟着界面缩放：计算样式里的字号、圆角是缩放前的，要乘上一路累积的 zoom
+function homeLayoutZoom(el){if(typeof el.currentCSSZoom==='number'&&el.currentCSSZoom>0)return el.currentCSSZoom;let z=1;homeLayoutChain(el,look=>{const v=parseFloat(look.zoom);if(v>0)z*=v;});return z;}
+function homeLayoutOpacity(el){let o=1;homeLayoutChain(el,look=>{const v=parseFloat(look.opacity);if(Number.isFinite(v))o*=v;});return o;}
+function homeLayoutShown(el){
+  if(!el?.isConnected||el.closest?.('[hidden]'))return false;
+  if(el.checkVisibility&&!el.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
+  const look=getComputedStyle(el);return look.display!=='none'&&look.visibility!=='hidden'&&!(parseFloat(look.opacity)<=0);
+}
+function homeLayoutInside(r){return !!r&&r.width>0&&r.height>0&&r.left>=-.5&&r.top>=-.5&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5;}
+function homeLayoutRect(r,dpr){
+  const x=Math.max(0,Math.round(r.left*dpr)),y=Math.max(0,Math.round(r.top*dpr)),w=Math.round(innerWidth*dpr),h=Math.round(innerHeight*dpr);
+  return {x,y,w:Math.max(1,Math.min(w-x,Math.round(r.right*dpr)-x)),h:Math.max(1,Math.min(h-y,Math.round(r.bottom*dpr)-y))};
+}
+function homeLayoutBusy(el){
+  if(el.matches?.(':hover'))return true;
+  try{return !!el.getAnimations?.({subtree:true}).some(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming?.().endTime));}catch{return false;}
+}
+// 只认 www/t.bilibili.com 的简单路径（原生端还会再校验一遍），参数一律去掉；精选是固定的 #swipe
+function homeLayoutHref(href){
+  try{const u=new URL(href,location.href);if(u.protocol!=='https:'||u.username||u.password||u.port)return '';
+    if(u.hostname==='www.bilibili.com'&&u.pathname==='/'&&u.hash==='#swipe')return 'https://www.bilibili.com/#swipe';
+    if(u.hostname!=='www.bilibili.com'&&u.hostname!=='t.bilibili.com')return '';
+    const path=u.pathname||'/';return /^\/[A-Za-z0-9/_.-]*$/.test(path)&&!path.includes('//')&&!path.includes('..')&&path.length<=160?'https://'+u.hostname+path:'';}catch{return '';}
+}
+function homeLayoutFamily(list){const names=String(list||'').split(',').map(s=>s.trim().replace(/^["']|["']$/g,''));return names.find(n=>HOME_LAYOUT_FONTS.includes(n))||'Microsoft YaHei UI';}
+function homeLayoutLabel(text){const t=String(text||'').replace(/\s+/g,' ').trim();return t&&[...t].length<=12&&t.length<=16?t:'';}
+// 字体的上升高度：文字框顶边加上它就是基线，原生按基线写字，换了渲染方式也对得齐
+function homeLayoutMetrics(look,size){
+  if(typeof TextMetrics==='undefined'||!('fontBoundingBoxAscent' in TextMetrics.prototype))return null;
+  try{homeLayoutCanvas??=document.createElement('canvas');const c=homeLayoutCanvas.getContext('2d');if(!c)return null;
+    c.font=(look.fontStyle==='italic'?'italic ':'')+(look.fontWeight||400)+' '+size+'px '+(look.fontFamily||'sans-serif');
+    const m=c.measureText('国');return m.fontBoundingBoxAscent>0&&m.fontBoundingBoxDescent>=0?{ascent:m.fontBoundingBoxAscent,descent:m.fontBoundingBoxDescent}:null;}catch{return null;}
+}
+function homeLayoutTextNode(node,dpr,item){
+  const host=node.parentElement,label=homeLayoutLabel(node.data);if(!host||!label)return null;
+  const look=getComputedStyle(host);let r=null;
+  try{const range=document.createRange();range.setStart(node,node.data.search(/\S/));range.setEnd(node,node.data.replace(/\s+$/,'').length);r=range.getBoundingClientRect?.()||null;}catch{}
+  if(!r||!(r.width>0&&r.height>0))r=host.getBoundingClientRect();
+  if(!homeLayoutInside(r))return null;
+  const size=(parseFloat(look.fontSize)||0)*homeLayoutZoom(host);if(!(size>=8&&size<=40))return null;
+  const color=homeLayoutColor(look.color,homeLayoutOpacity(host));if(!color)return null;
+  const ascent=homeLayoutMetrics(look,size)?.ascent??r.height*.8;
+  Object.assign(item,{t:label,tx:Math.max(0,Math.round(r.left*dpr)),ty:Math.max(0,Math.round((r.top+ascent)*dpr)),c:color,fs:Math.round(size*100)/100,fw:Math.min(1000,Math.max(100,Math.round(Number(look.fontWeight)||400))),ff:homeLayoutFamily(look.fontFamily)});
+  return r;
+}
+function homeLayoutText(el,dpr,item){
+  const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+  for(let node=walker.nextNode();node;node=walker.nextNode())if(node.data.trim()&&!node.parentElement?.closest('svg,style,script,[hidden]'))return homeLayoutTextNode(node,dpr,item);
+  return null;
+}
+function homeLayoutRing(shadow){
+  for(const layer of String(shadow||'').split(/,(?![^(]*\))/)){
+    if(!/\binset\b/.test(layer))continue;const color=(layer.match(/(?:rgba?|color)\([^)]*\)/)||[])[0];
+    const sizes=layer.replace(/(?:rgba?|color)\([^)]*\)/,'').replace(/\binset\b/,'').trim().split(/\s+/).map(parseFloat);
+    if(color&&sizes.length===4&&!sizes[0]&&!sizes[1]&&!sizes[2]&&sizes[3]>0)return {color,width:sizes[3]};
+  }
+  return null;
+}
+// 底色、圆角和一圈描边（四边一样的边框，或者 inset 0 0 0 Npx 的阴影）
+function homeLayoutBox(el,r,item){
+  const look=getComputedStyle(el),zoom=homeLayoutZoom(el),opacity=homeLayoutOpacity(el);
+  const bg=homeLayoutColor(look.backgroundColor,opacity);if(bg)item.bg=bg;
+  const corner=String(look.borderTopLeftRadius||'0'),radius=corner.endsWith('%')?parseFloat(corner)/100*Math.min(r.width,r.height):(parseFloat(corner)||0)*zoom;
+  if(radius>.2)item.rad=Math.round(Math.min(radius,256)*100)/100;
+  const width=parseFloat(look.borderTopWidth)||0;
+  const ring=width>0&&look.borderTopStyle==='solid'&&['Right','Bottom','Left'].every(s=>look['border'+s+'Width']===look.borderTopWidth&&look['border'+s+'Style']==='solid'&&look['border'+s+'Color']===look.borderTopColor)?{color:look.borderTopColor,width}:homeLayoutRing(look.boxShadow);
+  const line=ring&&homeLayoutColor(ring.color,opacity);if(line){item.bc=line;item.bw=Math.round(Math.min(8,Math.max(.25,ring.width*zoom))*100)/100;}
+  return item;
+}
+// 当前页下面那条强调色短线是 ::after 伪元素，按它的计算位置算出来
+function homeLayoutUnderline(a,r,dpr){
+  const line=getComputedStyle(a,'::after');
+  if(!line||/^(none|normal)$/.test(line.content||'none')||line.display==='none'||line.visibility==='hidden'||!(parseFloat(line.opacity)>0)||(line.transform&&line.transform!=='none'))return null;
+  const look=getComputedStyle(a),zoom=homeLayoutZoom(a),bl=parseFloat(look.borderLeftWidth)||0,bt=parseFloat(look.borderTopWidth)||0;
+  const cw=r.width/zoom-bl-(parseFloat(look.borderRightWidth)||0),ch=r.height/zoom-bt-(parseFloat(look.borderBottomWidth)||0);
+  const len=(v,basis)=>{v=String(v||'');return v.endsWith('px')?parseFloat(v):v.endsWith('%')?parseFloat(v)/100*basis:NaN;};
+  let left=len(line.left,cw),width=len(line.width,cw),top=len(line.top,ch),height=len(line.height,ch);
+  if(!Number.isFinite(width))width=cw-left-len(line.right,cw);if(!Number.isFinite(left))left=cw-width-len(line.right,cw);
+  if(!Number.isFinite(height))height=ch-top-len(line.bottom,ch);if(!Number.isFinite(top))top=ch-height-len(line.bottom,ch);
+  if(![left,width,top,height].every(Number.isFinite)||width<=0||height<=0)return null;
+  const x=r.left+(bl+left)*zoom,y=r.top+(bt+top)*zoom,box={left:x,top:y,right:x+width*zoom,bottom:y+height*zoom,width:width*zoom,height:height*zoom};
+  const bg=homeLayoutColor(line.backgroundColor,homeLayoutOpacity(a)*parseFloat(line.opacity));if(!bg||!homeLayoutInside(box))return null;
+  const item={k:'box',u:true,...homeLayoutRect(box,dpr),bg},corner=(parseFloat(line.borderTopLeftRadius)||0)*zoom;if(corner>.2)item.rad=Math.round(corner*100)/100;
+  return item;
+}
+// 搜索框里的提示文字：在输入框内容区里垂直居中
+function homeLayoutPlaceholder(input,dpr){
+  const label=homeLayoutLabel(input?.placeholder);if(!label||!homeLayoutShown(input))return null;
+  const r=input.getBoundingClientRect();if(!homeLayoutInside(r))return null;
+  const look=getComputedStyle(input),hint=getComputedStyle(input,'::placeholder'),zoom=homeLayoutZoom(input),px=k=>(parseFloat(look[k])||0)*zoom;
+  const size=(parseFloat(hint.fontSize||look.fontSize)||0)*zoom;if(!(size>=8&&size<=40))return null;
+  const color=homeLayoutColor(hint.color||look.color,homeLayoutOpacity(input));if(!color)return null;
+  const left=r.left+px('borderLeftWidth')+px('paddingLeft'),top=r.top+px('borderTopWidth')+px('paddingTop');
+  const box={left,top,right:r.right-px('borderRightWidth')-px('paddingRight'),bottom:r.bottom-px('borderBottomWidth')-px('paddingBottom')};box.width=box.right-box.left;box.height=box.bottom-box.top;
+  const metrics=homeLayoutMetrics(hint.fontFamily?hint:look,size)||{ascent:size*.92,descent:size*.24},baseline=top+(box.height-(metrics.ascent+metrics.descent))/2+metrics.ascent;
+  if(!homeLayoutInside(box)||baseline<=top||baseline>box.bottom)return null;
+  return {k:'text',...homeLayoutRect(box,dpr),t:label,tx:Math.round(left*dpr),ty:Math.round(baseline*dpr),c:color,fs:Math.round(size*100)/100,fw:Math.min(1000,Math.max(100,Math.round(Number(hint.fontWeight||look.fontWeight)||400))),ff:homeLayoutFamily(hint.fontFamily||look.fontFamily)};
+}
+function homeLayoutBase(part){
+  const dpr=devicePixelRatio||1;
+  return {part,v:1,w:Math.round(innerWidth*dpr),h:Math.round(innerHeight*dpr),dpr:Math.round(dpr*10000)/10000,
+    theme:(CHROME_VIEW?root?.dataset.theme:document.documentElement.dataset.bsTheme)==='light'?'light':'dark',
+    lang:uiLanguage(),ui:Math.round(headerZoom()*1000)/1000,zoom:Math.round((CHROME_VIEW?1:pageZoom)*1000)/1000,items:[]};
+}
+// 顶栏：只在首页、没滚动、没有弹窗和展开的分区时量，这就是启动时的样子
+function measureHomeHeader(){
+  if(!CHROME_VIEW||!shadow||document.visibilityState==='hidden'||pageKind()!=='home')return null;
+  if(swipeTucked||immersive||webFullscreen||pageScrolled||chromeModalOpen()||foreignCaptchaVisible()||document.querySelector('dialog[open]')||$('.back',shadow)?.getAttribute('aria-expanded')==='true')return null;
+  const chrome=$('#chrome',shadow);if(!chrome||!homeLayoutShown(chrome))return null;
+  const bar=chrome.getBoundingClientRect();if(!homeLayoutInside(bar)||bar.top>1)return null;
+  if(document.fonts?.status==='loading'||homeLayoutBusy(chrome))return {retry:true};
+  const layout=homeLayoutBase('header'),dpr=layout.dpr,items=layout.items;
+  const head=homeLayoutBox(chrome,bar,{k:'box',...homeLayoutRect(bar,dpr)});if(head.bg||head.bc)items.push(head);
+  const brand=$('.brand-label',shadow);
+  if(brand&&homeLayoutShown(brand)){const walker=document.createTreeWalker(brand,NodeFilter.SHOW_TEXT);for(let node=walker.nextNode();node;node=walker.nextNode()){const piece={k:'text'},box=homeLayoutTextNode(node,dpr,piece);if(box)items.push({...piece,...homeLayoutRect(box,dpr)});}}
+  for(const a of $$('.primary-nav a[data-route]',shadow)){
+    if(!homeLayoutShown(a))continue;const r=a.getBoundingClientRect();if(!homeLayoutInside(r))continue;
+    const item=homeLayoutBox(a,r,{k:'link',...homeLayoutRect(r,dpr)});if(!homeLayoutText($('.route-text',a)||a,dpr,item))continue;
+    const href=homeLayoutHref(a.href);if(href)item.href=href;items.push(item);
+    if(a.getAttribute('aria-current')==='page'){const line=homeLayoutUnderline(a,r,dpr);if(line)items.push(line);}
+  }
+  const search=$('.header-right>.search',shadow);
+  if(search&&homeLayoutShown(search)){const r=search.getBoundingClientRect();if(homeLayoutInside(r)){const box=homeLayoutBox(search,r,{k:'box',...homeLayoutRect(r,dpr)});if(box.bg||box.bc)items.push(box);const field=$('input',search),hint=field&&homeLayoutPlaceholder(field,dpr);if(hint)items.push(hint);}}
+  // 没登录时的「登录」入口；登录后是头像，不记
+  const account=$('.account-wrap>.account',shadow);
+  if(account&&homeLayoutShown(account)&&/^https:\/\/passport\.bilibili\.com\/login/.test(account.href||'')&&!account.querySelector('img,picture,canvas')&&(getComputedStyle(account).backgroundImage||'none')==='none'){
+    const r=account.getBoundingClientRect();if(homeLayoutInside(r)){const item=homeLayoutBox(account,r,{k:'link',...homeLayoutRect(r,dpr)});if(homeLayoutText(account,dpr,item))items.push(item);}
+  }
+  for(const b of $$('.window-actions:not([hidden]) [data-window],.lights:not([hidden]) [data-window]',shadow)){
+    const k={minimize:'min',maximize:'max',close:'close'}[b.dataset.window];if(!k||!homeLayoutShown(b))continue;
+    const r=b.getBoundingClientRect();if(!homeLayoutInside(r))continue;
+    const item=homeLayoutBox(b,r,{k,...homeLayoutRect(r,dpr)}),icon=b.closest('.window-actions')&&$('svg',b);
+    if(icon&&homeLayoutShown(icon)){
+      const s=icon.getBoundingClientRect(),look=getComputedStyle(icon),stroke=parseFloat(look.strokeWidth),c=homeLayoutColor(look.stroke&&look.stroke!=='none'?look.stroke:look.color,homeLayoutOpacity(icon));
+      if(c&&stroke>0&&s.width>=2&&s.height>=2&&homeLayoutInside(s))Object.assign(item,{ix:Math.round(s.left*dpr),iy:Math.round(s.top*dpr),iw:Math.round(s.width*dpr),ih:Math.round(s.height*dpr),c,sw:Math.round(Math.min(6,Math.max(.25,stroke))*100)/100});
+    }
+    items.push(item);
+  }
+  if(items.length>48)items.length=48;
+  return items.some(i=>i.k==='link'&&i.href)?layout:null;
+}
+// 首页：顶部 300 像素以内看得见的频道按钮；页面没在顶部时不量
+function measureHomeChannels(){
+  if(!CONTENT_VIEW||pageKind()!=='home'||document.visibilityState==='hidden'||document.readyState==='loading'||document.documentElement.dataset.bsSwipe==='true')return null;
+  if(scrollY>2||(document.scrollingElement?.scrollTop||0)>2){homeLayoutWaitTop();return null;}
+  if(!document.body||!(document.documentElement.getBoundingClientRect().width>0))return null;
+  const page=homeLayoutColor(getComputedStyle(document.body).backgroundColor)||homeLayoutColor(getComputedStyle(document.documentElement).backgroundColor);
+  if(!page||!page.endsWith(',1)'))return null;
+  const links=[...document.querySelectorAll(HOME_LAYOUT_CHANNELS)];
+  if((!links.length&&PREFS.showChannels&&performance.now()-homeLayoutBorn<6000)||document.fonts?.status==='loading')return {retry:true};
+  const layout=homeLayoutBase('channels'),dpr=layout.dpr,items=layout.items;layout.page=page;
+  for(const a of links){
+    if(items.length>46)break;
+    if(!homeLayoutShown(a))continue;const r=a.getBoundingClientRect();if(!homeLayoutInside(r)||r.top>=300)continue;
+    if(homeLayoutBusy(a))return {retry:true};
+    const item=homeLayoutBox(a,r,{k:'link',...homeLayoutRect(r,dpr)});if(!homeLayoutText(a,dpr,item))continue;
+    const href=homeLayoutHref(a.href);if(href)item.href=href;items.push(item);
+    // 大图标频道（动态、热门）图标的彩色圆底
+    let n=0;for(const d of a.querySelectorAll('*')){if(++n>24)break;if(d.closest('svg')||!homeLayoutColor(getComputedStyle(d).backgroundColor)||!homeLayoutShown(d))continue;const dr=d.getBoundingClientRect();if(dr.width<12||dr.height<12||!homeLayoutInside(dr))continue;items.push(homeLayoutBox(d,dr,{k:'box',...homeLayoutRect(dr,dpr)}));break;}
+  }
+  if(items.length>48)items.length=48;
+  return layout;
+}
+function homeLayoutWaitTop(){if(homeLayoutTopWait)return;homeLayoutTopWait=true;const back=()=>{if(scrollY>2)return;removeEventListener('scroll',back);homeLayoutTopWait=false;scheduleHomeLayout();};addEventListener('scroll',back,{passive:true});}
+function installHomeLayoutRecorder(){
+  if(!CONTENT_VIEW||!homeLayoutEnabled())return;
+  requestAnimationFrame(()=>scheduleHomeLayout(0));for(const ms of [500,1500,3500])setTimeout(()=>scheduleHomeLayout(0),ms);
+  addEventListener('load',()=>scheduleHomeLayout(),{once:true});addEventListener('resize',()=>scheduleHomeLayout(500));
+  document.fonts?.addEventListener?.('loadingdone',()=>scheduleHomeLayout());
+  const watch=()=>{const bar=document.querySelector('.bili-header__channel,.channel-container');if(!bar)return false;new MutationObserver(()=>scheduleHomeLayout()).observe(bar,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','href','hidden']});return true;};
+  if(!watch())addEventListener('load',watch,{once:true});
+}
 // Ctrl+wheel (over the header or the page) zooms one step per notch; the client animates the step instead of the browser jumping.
 function installZoomWheel(){let at=0;addEventListener('wheel',e=>{if(!e.ctrlKey)return;e.preventDefault();const now=performance.now();if(now-at<90||!e.deltaY)return;at=now;native('zoom-step',{dir:e.deltaY<0?1:-1});},{passive:false});}
 function installChromeView(){
@@ -4827,13 +5033,14 @@ function installChromeView(){
   shadow.addEventListener('click',e=>{if(e.defaultPrevented||e.button)return;const a=e.composedPath().find(n=>n.tagName==='A'&&n.href);if(a&&/^https?:/i.test(a.href)){e.preventDefault();native('navigate',{url:a.href});}});
   // Reported when something can have changed, not on a timer: DOM changes (plus one late check for the motion that
   // follows them), finished transitions and animations, and window resizes.
-  let settle;const changed=()=>{reportChromeLayout();clearTimeout(settle);settle=setTimeout(reportChromeLayout,450);};
+  let settle;const changed=()=>{reportChromeLayout();clearTimeout(settle);settle=setTimeout(reportChromeLayout,450);scheduleHomeLayout();};
   new MutationObserver(changed).observe(shadow,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','class','style','data-open','aria-expanded','data-categories']});
   new MutationObserver(changed).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['open','hidden','class','style']});
   for(const type of ['transitionend','animationend','animationcancel'])shadow.addEventListener(type,reportChromeLayout,true);
   addEventListener('resize',changed);
   installZoomWheel();
   surfaceRevealed();acceptRouteOrigin('');native('navigation-state',{action:'read'});reportChromeLayout();
+  document.fonts?.addEventListener?.('loadingdone',()=>scheduleHomeLayout());scheduleHomeLayout();
 }
 let resumeMedia=[];
 function tabShown(){if(swipe){swipe.tabAway=false;swipeAway();}reportTabInfo();refreshMessageUnread?.(true);const media=resumeMedia.filter(m=>m.isConnected);resumeMedia=[];for(const m of media)m.play?.().catch(()=>{});}
@@ -4919,7 +5126,7 @@ function boot(){
     downloaderNotice(text){toast(String(text||''));},
     bossHotkeyConflict(){if(!CONTENT_VIEW)toast('Alt+Q 已被占用，老板键未开启');},
     commentImageSaveResult(ok){if(!CONTENT_VIEW)toast(ok?'图片已保存':'图片保存失败');},
-    acceptConfig(next,ack,origin){if(origin===VIEW_ID&&ack<revision)return;const langBefore=uiLanguage();Object.assign(PREFS,next);applyPreferences();if(uiLanguage()!==langBefore)setLanguage(uiLanguage());},
+    acceptConfig(next,ack,origin){if(origin===VIEW_ID&&ack<revision)return;const langBefore=uiLanguage();Object.assign(PREFS,next);applyPreferences();if(uiLanguage()!==langBefore)setLanguage(uiLanguage());scheduleHomeLayout();},
     setPip(on){
       pipActive=on;document.documentElement.dataset.bsPip=String(on);root.style.display=on?'none':'';syncPipPresentation();
       // Upstream hosts use inline all:initial!important; a stylesheet cannot override it.
@@ -4945,7 +5152,7 @@ function boot(){
   {let lone=false;document.addEventListener('keydown',e=>{lone=e.code==='ShiftRight'&&!e.repeat;},true);
    document.addEventListener('keyup',e=>{if(e.code!=='ShiftRight'||!lone||!PREFS.clickGui)return;lone=false;const t=e.composedPath()[0];if(t?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
      if(CHROME_VIEW)openClickGui();else native('open-settings',{tab:''});},true);}
-  native('updates',{action:'status'});startI18n();scheduleLanguagePicker();scheduleOnboarding();scheduleWhatsNew();startNews();if(CONTENT_VIEW){native('page-zoom');installZoomWheel();}
+  native('updates',{action:'status'});startI18n();scheduleLanguagePicker();scheduleOnboarding();scheduleWhatsNew();startNews();if(CONTENT_VIEW){native('page-zoom');installZoomWheel();installHomeLayoutRecorder();}
   loadOfficialSearchHistory();
   // A video page carries its own loading cover from here on, so its tab can be shown now (about 0.8 s sooner than
   // waiting for the load event); the cover stays until the video itself is ready.
