@@ -139,25 +139,57 @@ test('without any record the automatic probe races at most three nodes',async()=
   assert.ok(probes.some(c=>c.host==='upos-sz-mirrorcosov.bilivideo.com'));
 });
 
-test('while a video opens, only the automatic route leaves a recently measured fast node to the player',()=>{
+test('while a video opens, the player keeps its own request only for a recent node near the best, in the automatic route',()=>{
   assert.match(src,/if \(owner\.opening\(\) && owner\.nativeOpening\(url, range\)\) return null;/);
-  const body=src.slice(src.indexOf('nativeOpening(url, range) {'),src.indexOf('nativeOpening(url, range) {')+900);
+  const body=src.slice(src.indexOf('nativeOpening(url, range) {'),src.indexOf('nativeOpening(url, range) {')+400);
   assert.match(body,/settings\(\)\.mode !== "auto"\) return false;/);
-  assert.match(body,/profile\.confidence\(host\) < 0\.89\) return false;/);
-  assert.match(body,/own <= Math\.max\(best \* 1\.5, best \+ 150\)/);
-  // The opening race from 0.99.0 stays for every other case.
+  assert.match(body,/resolvers\.nativeOpeningAllowed\?\.\(profile, url, range\.length\)/);
+  // Every other case keeps 0.99.0's opening race.
   assert.match(src,/if \(!plan\.owner\.opening\(\)\) return splitDownload\(plan, signal, progress\);/);
-});
-
-test('the profile picks the node a request may be left to: recent, and close to the best measured one',()=>{
-  const {cdn}=load();
+  const clock={now:9000000};
+  const {cdn}=load({clock});
   const profile=cdn.hostProfile();
   profile.record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:30,bps:8e6});
   profile.record('upos-sz-mirrorcosov.bilivideo.com',{ttfbMs:420,bps:0.8e6});
-  const pick=(host,bytes)=>{const own=profile.expectedMs(host,bytes),best=Math.min(...profile.top(3).map(h=>profile.expectedMs(h,bytes)));return profile.confidence(host)>=0.89&&Number.isFinite(own)&&own<=Math.max(best*1.5,best+150);};
-  assert.equal(pick('upos-hz-mirrorakam.akamaized.net',2_000_000),true);
-  assert.equal(pick('upos-sz-mirrorcosov.bilivideo.com',2_000_000),false);
-  assert.equal(pick('upos-sz-mirroraliov.bilivideo.com',2_000_000),false,'an unmeasured node keeps the race');
+  const url=host=>'https://'+host+'/upgcxcode/1/2/3/3-1-30116.m4s?e=x';
+  assert.equal(cdn.nativeOpeningAllowed(profile,url('upos-hz-mirrorakam.akamaized.net'),2_000_000),true);
+  assert.equal(cdn.nativeOpeningAllowed(profile,url('upos-sz-mirrorcosov.bilivideo.com'),2_000_000),false,'a node far slower than the best keeps the race');
+  assert.equal(cdn.nativeOpeningAllowed(profile,url('upos-sz-mirroraliov.bilivideo.com'),2_000_000),false,'an unmeasured node keeps the race');
+  assert.equal(cdn.nativeOpeningAllowed(profile,'https://xy1x2x3x4xy.mcdn.bilivideo.cn:4483/upgcxcode/1/2/3/3-1-30116.m4s',2_000_000),false,'a relay keeps the race');
+  clock.now+=2*3600*1000;
+  assert.equal(cdn.nativeOpeningAllowed(profile,url('upos-hz-mirrorakam.akamaized.net'),2_000_000),false,'a record over an hour old keeps the race');
+});
+
+test('after the opening range, nodes without a record get trial pieces again',async()=>{
+  const {cdn,dl,core}=load();
+  cdn.hostProfile().record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:15,bps:20e6});
+  cdn.hostProfile().record('upos-sz-mirrorcosov.bilivideo.com',{ttfbMs:40,bps:10e6});
+  const media=fakeMedia(40_000_000);
+  const settings=core.normalizeSettings({mode:'auto',concurrency:8});
+  const downloader=dl.createDownloader({getSettings:()=>settings,nativeFetch:media.fetch,onTransfer:()=>0});
+  const resolver=cdn.createResolver(rep,()=>'auto');
+  const measured=h=>/akamaized|mirrorcosov/.test(h);
+  await downloader.downloadRange({start:0,end:1_999_999,length:2_000_000},resolver,{parallel:true,startup:true,kind:'video',onOrderedChunk:()=>{}});
+  const firstByPiece=new Map();for(const c of media.calls)if(!firstByPiece.has(c.start))firstByPiece.set(c.start,c);
+  assert.ok([...firstByPiece.values()].every(c=>measured(c.host)),'the opening range only uses measured nodes');
+  for(let i=1;i<6;i++){const start=i*2_000_000;await downloader.downloadRange({start,end:start+1_999_999,length:2_000_000},resolver,{parallel:true,startup:true,kind:'video',onOrderedChunk:()=>{}});}
+  assert.ok(media.calls.some(c=>!measured(c.host)),JSON.stringify([...new Set(media.calls.map(c=>c.host))]));
+});
+
+test('pages share the node record: only a page that measured writes, merging with what others saved',()=>{
+  const store=new Map();
+  const {cdn}=load({store});
+  const storage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v))};
+  const header=cdn.createHostProfile(storage),video=cdn.createHostProfile(storage);
+  video.record('upos-sz-mirrorali.bilivideo.com',{ttfbMs:50,bps:5e6});video.flush();
+  header.flush(); // measured nothing, so it writes nothing
+  assert.ok(JSON.parse(store.get('BTR.cdnProfile.v1'))['upos-sz-mirrorali.bilivideo.com']);
+  header.record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:20,bps:9e6});header.flush();
+  const saved=JSON.parse(store.get('BTR.cdnProfile.v1'));
+  assert.ok(saved['upos-sz-mirrorali.bilivideo.com']&&saved['upos-hz-mirrorakam.akamaized.net'],JSON.stringify(Object.keys(saved)));
+  video.absorb(store.get('BTR.cdnProfile.v1'));
+  assert.ok(video.known('upos-hz-mirrorakam.akamaized.net'),'a page takes over what another page saved');
+  assert.match(src,/addEventListener\?\.\("storage", \(event\) => \{ if \(event\.key === PROFILE_KEY\) sharedProfile\.absorb\(event\.newValue\); \}\)/);
 });
 
 test('the client offers the automatic route and records an explicit choice',()=>{
@@ -168,8 +200,8 @@ test('the client offers the automatic route and records an explicit choice',()=>
 });
 
 // The manifest ordering hook runs at document start, before the page assigns window.__playinfo__.
-function loadOrdering({mode='auto',platform='windows'}={}){
-  const {ctx,cdn,core}=load();
+function loadOrdering({mode='auto',platform='windows',clock=null}={}){
+  const {ctx,cdn,core}=load({clock});
   ctx.location={hostname:'www.bilibili.com'};
   ctx.RUNTIME={platform};ctx.GM_INITIAL={sync:JSON.stringify({enabled:true,mode,modeChosen:mode!=='auto'})};
   ctx.root=ctx;ctx.core=core;
@@ -233,4 +265,28 @@ test('a single node known only from an older record is probed again',async()=>{
   const akamai=resolver.urls().find(u=>u.includes('akamaized'));
   assert.ok(resolver.speed(akamai)>0);
   assert.equal(resolver.recent(akamai),false);
+  const media=fakeMedia(10_000_000);
+  const settings=core.normalizeSettings({mode:'auto',concurrency:8});
+  const downloader=dl.createDownloader({getSettings:()=>settings,nativeFetch:media.fetch,onTransfer:()=>0});
+  await downloader.downloadRange({start:0,end:999_999,length:1_000_000},resolver,{parallel:true,startup:true,kind:'video',onOrderedChunk:()=>{}});
+  assert.ok(media.calls.some(c=>c.start===0&&c.end-c.start+1===64*1024),'a 64 KiB head probe: '+JSON.stringify(media.calls.slice(0,4)));
+});
+
+test('the manifest only moves a node measured within the hour, and never a relay address Bilibili put first',()=>{
+  const clock={now:9000000};
+  const {ctx,cdn}=loadOrdering({clock});
+  cdn.hostProfile().record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:20,bps:15e6});
+  clock.now+=2*3600*1000;
+  ctx.__playinfo__=manifest();
+  assert.match(ctx.__playinfo__.data.dash.video[0].baseUrl,/mirrorcosov/,'a record two hours old moves nothing');
+  const fresh=loadOrdering();
+  fresh.cdn.hostProfile().record('upos-hz-mirrorakam.akamaized.net',{ttfbMs:20,bps:15e6});
+  const m=manifest(),relay='https://xy1x2x3x4xy.mcdn.bilivideo.cn:4483/upgcxcode/1/2/3/3-1-30116.m4s?e=x';
+  m.data.dash.video[0].baseUrl=relay;m.data.dash.video[0].base_url=relay;
+  fresh.ctx.__playinfo__=m;
+  assert.equal(fresh.ctx.__playinfo__.data.dash.video[0].baseUrl,relay);
+  // The header view and other pages without a manifest never create the shared record.
+  const quiet=loadOrdering();
+  quiet.ctx.__playinfo__={data:{}};
+  assert.match(src,/if \(!dash\) return 0;\s*const factory = root\.__BILI_CDN_RESOLVER_FACTORY__;\s*const profile = factory\?\.hostProfile\?\.\(\);/);
 });

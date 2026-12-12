@@ -440,31 +440,55 @@ const chrome = (() => {
   // changed gets measured again instead of being trusted or avoided for good.
   const PROFILE_KEY = "BTR.cdnProfile.v1";
   const PROFILE_HALF_LIFE_MS = 6 * 60 * 60 * 1000;
+  // A record at least this fresh (about the last hour) counts as recent.
+  const PROFILE_RECENT = 0.89;
   const PROFILE_MAX_HOSTS = 48;
   function createHostProfile(storage = null, now = () => Date.now()) {
-    let hosts = {};
-    try {
-      const saved = JSON.parse(storage?.getItem(PROFILE_KEY) || "{}");
-      for (const [raw, item] of Object.entries(saved || {})) {
-        const host = core.normalizeCdnHost(raw);
-        if (!host || !item || typeof item !== "object") continue;
-        const ttfb = Number(item.t), bps = Number(item.b), failures = Number(item.f) || 0;
-        // A record from the future (clock change, edited storage) counts as made now.
-        const at = Math.min(now(), Number(item.at) || 0), fa = Math.min(now(), Number(item.fa) || 0);
-        if (!(at > 0)) continue;
-        hosts[host] = { t: ttfb > 0 && ttfb < 60000 ? ttfb : 0, b: bps > 0 && bps < 2e9 ? bps : 0, n: Math.min(20, Number(item.n) || 0), f: Math.max(0, Math.min(10, failures)), at, fa };
-      }
-    } catch (_error) { hosts = {}; }
+    function parse(raw) {
+      const parsed = {};
+      try {
+        const saved = JSON.parse(raw || "{}");
+        for (const [name, item] of Object.entries(saved || {})) {
+          const host = core.normalizeCdnHost(name);
+          if (!host || !item || typeof item !== "object") continue;
+          const ttfb = Number(item.t), bps = Number(item.b), failures = Number(item.f) || 0;
+          // A record from the future (clock change, edited storage) counts as made now.
+          const at = Math.min(now(), Number(item.at) || 0), fa = Math.min(now(), Number(item.fa) || 0);
+          if (!(at > 0)) continue;
+          parsed[host] = { t: ttfb > 0 && ttfb < 60000 ? ttfb : 0, b: bps > 0 && bps < 2e9 ? bps : 0, n: Math.min(20, Number(item.n) || 0), f: Math.max(0, Math.min(10, failures)), at, fa };
+        }
+      } catch (_error) { return {}; }
+      return parsed;
+    }
+    // Two records of one node: the speed from the newer measurement, the failures from the newer failure.
+    function combine(left, right) {
+      if (!left || !right) return left || right;
+      const speed = right.at > left.at ? right : left, failure = (right.fa || 0) > (left.fa || 0) ? right : left;
+      return { t: speed.t, b: speed.b, n: speed.n, at: speed.at, f: failure.f, fa: failure.fa };
+    }
+    function merge(into, from) {
+      for (const [host, item] of Object.entries(from)) into[host] = combine(into[host], item);
+      return into;
+    }
+    let hosts = (() => { try { return parse(storage?.getItem(PROFILE_KEY)); } catch (_error) { return {}; } })();
+    // Several pages (video tabs, the home view) share the record. Only a page that measured something writes, and it
+    // merges with what the others saved since, so one page never overwrites another's measurements with its old copy.
+    let dirty = false;
     let saveTimer = null;
     function persist() {
+      clearTimeout(saveTimer);
       saveTimer = null;
+      if (!dirty) return;
       try {
-        const entries = Object.entries(hosts).sort((left, right) => right[1].at - left[1].at).slice(0, PROFILE_MAX_HOSTS);
+        let current = {};
+        try { current = parse(storage?.getItem(PROFILE_KEY)); } catch (_error) {}
+        const entries = Object.entries(merge(current, hosts)).sort((left, right) => right[1].at - left[1].at).slice(0, PROFILE_MAX_HOSTS);
         hosts = Object.fromEntries(entries);
         storage?.setItem(PROFILE_KEY, JSON.stringify(hosts));
+        dirty = false;
       } catch (_error) {}
     }
-    function schedule() { if (!saveTimer) saveTimer = setTimeout(persist, 10000); }
+    function schedule() { dirty = true; if (!saveTimer) saveTimer = setTimeout(persist, 10000); }
     // weight: how much an old speed record still counts (1 fresh, 0.5 after a half-life). Failures fade on their own clock.
     function weight(item) { return item ? 0.5 ** (Math.max(0, now() - item.at) / PROFILE_HALF_LIFE_MS) : 0; }
     function failureWeight(item) { return item?.fa ? 0.5 ** (Math.max(0, now() - item.fa) / PROFILE_HALF_LIFE_MS) : 0; }
@@ -517,6 +541,8 @@ const chrome = (() => {
           .sort((left, right) => this.expectedMs(left) - this.expectedMs(right)).slice(0, count);
       },
       flush: persist,
+      // Another page saved: take over its newer measurements.
+      absorb(raw) { try { hosts = merge(hosts, parse(raw)); } catch (_error) {} },
       snapshot: () => JSON.parse(JSON.stringify(hosts))
     });
   }
@@ -526,7 +552,10 @@ const chrome = (() => {
       let storage = null;
       try { storage = root.localStorage; } catch (_error) {}
       sharedProfile = createHostProfile(storage);
-      try { root.addEventListener?.("pagehide", () => sharedProfile.flush()); } catch (_error) {}
+      try {
+        root.addEventListener?.("pagehide", () => sharedProfile.flush());
+        root.addEventListener?.("storage", (event) => { if (event.key === PROFILE_KEY) sharedProfile.absorb(event.newValue); });
+      } catch (_error) {}
     }
     return sharedProfile;
   }
@@ -703,7 +732,7 @@ const chrome = (() => {
       return automatic() ? hostProfile().expectedMs(hostKey(url), bytes) : Infinity;
     };
     // A node known only from an older record (over an hour) is explored again instead of carrying segments on trust.
-    const recent = (url) => measuredNow(url) || (automatic() && hostProfile().confidence(hostKey(url)) >= 0.89);
+    const recent = (url) => measuredNow(url) || (automatic() && hostProfile().confidence(hostKey(url)) >= PROFILE_RECENT);
     const bySpeed = (a, b) => {
       // Sorting is stable: nodes with nothing measured keep Bilibili's own order, its addresses first.
       if (automatic()) {
@@ -877,7 +906,29 @@ const chrome = (() => {
     return Object.freeze({ allows, automatic, expectedMs, failure, ordered, rangeCandidates, recent, rescueCandidates, sample, speed, startupCandidates, status, success, urls });
   }
 
+  // A node the profile can describe: an ordinary bilivideo or Akamai host, never a relay or P2P address.
+  function measurableHost(url) {
+    try {
+      if (isRelayUrl(url)) return "";
+      const host = new URL(url).hostname.toLowerCase();
+      return /(?:^|\.)(?:bilivideo\.(?:com|cn)|akamaized\.net)$/.test(host) ? host : "";
+    } catch (_error) { return ""; }
+  }
+  // Expected milliseconds from a recent record; an older or missing one counts as unknown.
+  function recentExpectedMs(profile, host, bytes) {
+    return host && profile.confidence(host) >= PROFILE_RECENT ? profile.expectedMs(host, bytes) : Infinity;
+  }
+  // While a video opens, its player may fetch on its own from a node measured recently and close to the best one.
+  function nativeOpeningAllowed(profile, url, bytes) {
+    const own = recentExpectedMs(profile, measurableHost(url), bytes);
+    if (!Number.isFinite(own)) return false;
+    const best = Math.min(...profile.top(3).map((other) => profile.expectedMs(other, bytes)));
+    return own <= Math.max(best * 1.5, best + 150);
+  }
   root.__BILI_CDN_RESOLVER_FACTORY__ = Object.freeze({
+    measurableHost,
+    nativeOpeningAllowed,
+    recentExpectedMs,
     GLOBAL_HOSTS,
     createHostProfile,
     hostProfile,
@@ -1955,6 +2006,8 @@ const chrome = (() => {
     // Trials are counted per resolver: the video and the audio track take turns on this
     // downloader, and one shared count could leave a track without a trial for good.
     const trialStates = new WeakMap();
+    // Startup ranges each resolver has handled: after the first, unmeasured nodes get their trial pieces again.
+    const startupRanges = new WeakMap();
     function assignPrimaries(urls, resolver, count) {
       if (!urls.length || count <= 0) return [];
       if (urls.length === 1) return new Array(count).fill(urls[0]);
@@ -2060,8 +2113,10 @@ const chrome = (() => {
       // them, and the probe's extra round trip (half a second to a distant node) is saved.
       const knownUrls = resolver.automatic?.() ? candidateUrls.filter((url) => resolver.speed(url) > 0) : [];
       // A single node known only from an older record is probed like an unknown one: it may have changed.
+      const opened = startupRanges.get(resolver) || 0;
+      startupRanges.set(resolver, opened + 1);
       if (knownUrls.length >= 2 || (knownUrls.length === 1 && resolver.recent?.(knownUrls[0]))) {
-        return downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls);
+        return downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls, opened > 0);
       }
       const headLength = Math.min(range.length, Math.max(64 * 1024, settings.minChunkBytes));
       const head = {
@@ -2159,7 +2214,7 @@ const chrome = (() => {
       };
     }
 
-    async function downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls) {
+    async function downloadKnownStartupRange(range, resolver, options, settings, candidateUrls, knownUrls, explore = false) {
       const effectiveConcurrency = settings.concurrency;
       semaphore.setLimit(effectiveConcurrency);
       const rescueReserve = Math.max(1, Math.min(16, Math.ceil(effectiveConcurrency / 8)));
@@ -2169,7 +2224,8 @@ const chrome = (() => {
       // A small first segment is not split finer than about a quarter megabyte per piece.
       const pieces = core.splitRange(range.start, range.end, pieceBudget,
         Math.max(256 * 1024, adaptiveMinChunk(settings, range.length, pieceBudget, knownUrls.length)));
-      const primaries = assignPrimaries(knownUrls, resolver, pieces.length);
+      // The opening range goes only to measured nodes; later ones also give a node without a record a trial piece.
+      const primaries = assignPrimaries(explore ? candidateUrls : knownUrls, resolver, pieces.length);
       const ordered = new Array(pieces.length);
       let nextOrderedIndex = 0;
       let flushOperation = Promise.resolve();
@@ -3828,8 +3884,10 @@ const chrome = (() => {
   // before the accelerator can attach, then go to the faster node, and so does the index hint above.
   function preferMeasuredAddresses(playinfo) {
     const dash = playinfo?.data?.dash || playinfo?.result?.dash || playinfo?.dash;
-    const profile = root.__BILI_CDN_RESOLVER_FACTORY__?.hostProfile?.();
-    if (!dash || !profile) return 0;
+    if (!dash) return 0;
+    const factory = root.__BILI_CDN_RESOLVER_FACTORY__;
+    const profile = factory?.hostProfile?.();
+    if (!profile || !factory.measurableHost || !factory.recentExpectedMs) return 0;
     let changed = 0;
     const tracks = [...(dash.video || []), ...(dash.audio || []), ...[].concat(dash.dolby?.audio || [], dash.flac?.audio || [])];
     for (const track of tracks) {
@@ -3839,8 +3897,11 @@ const chrome = (() => {
       if (!baseKey || !backupKey) continue;
       const all = [track[baseKey], ...track[backupKey]].filter((url) => typeof url === "string" && core.isBilibiliMediaUrl(url));
       if (all.length < 2 || all.length !== 1 + track[backupKey].length) continue;
+      // A relay or P2P address the profile cannot measure stays first, where Bilibili put it.
+      if (!factory.measurableHost(all[0])) continue;
       const bytes = Math.max(256 * 1024, Math.min(8 * 1024 * 1024, (Number(track.bandwidth) || 2e6) * 5 / 8));
-      const cost = (url) => { try { return profile.expectedMs(new URL(url).hostname.toLowerCase(), bytes); } catch (_error) { return Infinity; } };
+      // Only records from about the last hour move an address: these requests run before any race can cover them.
+      const cost = (url) => factory.recentExpectedMs(profile, factory.measurableHost(url), bytes);
       const ranked = all.map((url, index) => ({ url, index, cost: cost(url) }))
         .sort((left, right) => (left.cost === right.cost ? left.index - right.index : left.cost < right.cost ? -1 : 1));
       if (!Number.isFinite(ranked[0].cost) || ranked[0].index === 0) continue;
@@ -4403,13 +4464,7 @@ const chrome = (() => {
       nativeOpening(url, range) {
         if (typeof RUNTIME === "undefined" || RUNTIME.platform !== "windows" || settings().mode !== "auto") return false;
         const profile = resolvers?.hostProfile?.();
-        let host = "";
-        try { host = new URL(url).hostname.toLowerCase(); } catch (_error) { return false; }
-        // Measured within about the last hour (the record halves its weight every six hours).
-        if (!profile || profile.confidence(host) < 0.89) return false;
-        const own = profile.expectedMs(host, range.length);
-        const best = Math.min(...profile.top(3).map(other => profile.expectedMs(other, range.length)));
-        return Number.isFinite(own) && own <= Math.max(best * 1.5, best + 150);
+        return !!profile && !!resolvers.nativeOpeningAllowed?.(profile, url, range.length);
       },
       track: url => tracks.find(track => urls(track.representation).some(candidate => pathOf(candidate) === pathOf(url))) || null,
       resolver(url, track) {
