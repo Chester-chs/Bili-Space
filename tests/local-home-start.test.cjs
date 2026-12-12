@@ -144,13 +144,25 @@ test('home page records its channel buttons once, strips queries and leaves fore
 });
 
 test('recorder is off outside the Windows composition host, on other pages and with a wallpaper',async()=>{
-  // 首页用了壁纸（图片，原生画不出来）时也不记
-  for(const options of [{runtime:{chromeHost:false,platform:'windows'}},{runtime:{chromeHost:true,platform:'macos'}},{runtime,url:'https://www.bilibili.com/video/BV1xx411c7mD'},{runtime,wallpaper:true}]){
-    const a=app({config,...options});if(options.wallpaper)a.w.document.documentElement.dataset.bsWallpaper='true';
-    try{stage(a.w,{rects:[[el=>el===a.w.document.documentElement,[0,0,1024,2000]]],styles:[[(el,p)=>el===a.w.document.body&&!p,{backgroundColor:'rgb(22, 22, 24)'}]]});
+  // 每种情况都用同一个有真实频道链接、量得出来的首页：对照组在同样的等待里一定会发一条，所以其它情况发不出来只能是开关挡住的，
+  // 而不是页面上没有频道、还在等频道出现（没有频道链接时前 6 秒只会重试，什么开关都不用就不发）。
+  const html=`<!doctype html><html><head></head><body><div id="i_cecream"><div class="bili-header"><div class="bili-header__channel"><div class="channel-items__left">
+    <a class="channel-link" href="//www.bilibili.com/anime/">番剧</a><a class="channel-link" href="//www.bilibili.com/c/game/">游戏</a></div></div></div></div></body></html>`;
+  const cases=[['control',{runtime},1],['no composition host',{runtime:{chromeHost:false,platform:'windows'}},0],['macOS',{runtime:{chromeHost:true,platform:'macos'}},0],
+    ['Windows 7',{runtime:{...runtime,legacyWin7:true}},0],['video page',{runtime,url:'https://www.bilibili.com/video/BV1xx411c7mD'},0],
+    // 首页用了壁纸（图片，原生画不出来）时也不记
+    ['wallpaper',{runtime,wallpaper:true},0]];
+  for(const [name,{wallpaper,...options},expected] of cases){
+    const a=app({html,config:{...config,homeBanner:false},...options});if(wallpaper)a.w.document.documentElement.dataset.bsWallpaper='true';
+    try{
+      const w=a.w,link=t=>el=>el.matches?.('a')&&el.textContent.trim()===t;
+      stage(w,{rects:[[el=>el===w.document.documentElement,[0,0,1024,2000]],[link('番剧'),[280,87,77,32]],[link('游戏'),[367,87,77,32]]],
+        styles:[[(el,p)=>el===w.document.body&&!p,{backgroundColor:'rgb(22, 22, 24)'}],[(el,p)=>el.matches?.('.channel-link')&&!p,{backgroundColor:'rgb(41, 41, 46)',borderTopLeftRadius:'6px',color:'rgb(230, 230, 235)'}]]});
       // 等文档加载完、所有定时的测量都跑过以后再看
-      await until(()=>a.w.document.readyState==='complete');await wait(1200);
-      assert.equal(sent(a).length,0);}finally{a.close();}
+      await until(()=>w.document.readyState==='complete');await wait(1200);
+      assert.equal(sent(a).length,expected,name);
+      if(expected)assert.deepEqual(sent(a)[0].items.map(i=>i.t),['番剧','游戏']);
+    }finally{a.close();}
   }
 });
 
