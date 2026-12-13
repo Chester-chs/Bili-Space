@@ -1,8 +1,12 @@
 #pragma once
 #include "composition56.hpp"
+#include <optional>
 // Video pages open as their own native WebView next to the single home view. Only the active view is
 // visible; a background view pauses its media and suspends unless it owns the native PiP window.
-struct Tab{ICoreWebView2Controller* controller{};ICoreWebView2* view{};Tab* opener{};bool video=false,closed=false,pendingShow=false,spare=false,warm=false,webFullscreen=false,nativePip=false;std::wstring url,key,injectionId,prewarmKey;std::string title,cover;unsigned long long used=0,order=0;};
+struct Tab{ICoreWebView2Controller* controller{};ICoreWebView2* view{};Tab* opener{};bool video=false,closed=false,pendingShow=false,spare=false,warm=false,webFullscreen=false,nativePip=false;std::wstring url,key,injectionId,prewarmKey;std::string title,cover;unsigned long long used=0,order=0;
+    std::optional<UINT64> prewarmNavigation;
+    bool prewarmReady=false;
+};
 std::vector<Tab*> tabs;Tab* homeTab{};Tab* activeTab{};unsigned long long tabClock=0;bool viewScopeActive=true;
 constexpr size_t maxVideoTabs=9;
 void fit();void applyZoom();std::string script();void wireView(ICoreWebView2Controller*,ICoreWebView2*,ICoreWebView2Environment*);
@@ -156,15 +160,61 @@ void warmSpareTab(){
 // 首页预加载：鼠标停在视频卡片上，后台备用页先把这个视频打开（页面那边看到 #bs-prewarm 就不自动播放）
 // 告诉首页某个视频的预加载状态（loading / ready / none），首页在封面右上角显示转圈或绿色勾
 void notifyPrewarm(const std::wstring& key,const char* state){if(key.empty()||!homeTab||!homeTab->view)return;homeTab->view->ExecuteScript(wide("window.BiliSpace?.prewarmState?.("+json(utf8(key)).dump()+","+json(state).dump()+")").c_str(),nullptr);}
-// 预先打开的视频 45 秒没被点开就清掉，备用页回到空白，不一直占着内存
-void dropPrewarm(){if(!spareTab||spareTab->prewarmKey.empty())return;dropSpare();scheduleSpare(4000);if(testing)log("spare prewarm dropped");} // 整个关掉才真正还内存，再备一个空白的
+void clearPrewarm(Tab* t){
+    notifyPrewarm(t->prewarmKey,"none");
+    t->prewarmKey.clear();
+    t->prewarmNavigation.reset();
+    t->prewarmReady=false;
+}
+void checkPrewarmSource(Tab* t,const std::wstring& source){
+    // 已缓存的页面后来跳到了登录页或其他视频，原来的绿勾就失效了。
+    if(t->prewarmReady&&videoTabKey(source)!=t->prewarmKey)clearPrewarm(t);
+}
+// 重定向沿用原来的导航编号。快速换卡片时，旧导航可能比新导航更晚完成。
+void startPrewarmNavigation(Tab* t,UINT64 id,const std::wstring& uri,bool redirected){
+    if(!redirected&&!t->prewarmKey.empty()&&videoTabKey(uri)==t->prewarmKey)t->prewarmNavigation=id;
+}
+bool finishPrewarmNavigation(Tab* t,UINT64 id,bool success,int httpStatus,const std::wstring& source){
+    if(!t->prewarmNavigation||*t->prewarmNavigation!=id)return false;
+    t->prewarmNavigation.reset();
+    if(!success||httpStatus>=400||videoTabKey(source)!=t->prewarmKey){
+        clearPrewarm(t);
+        return false;
+    }
+    t->prewarmReady=true;
+    notifyPrewarm(t->prewarmKey,"ready");
+    return true;
+}
+// 预加载失败时也保留原来的 45 秒回收期限，避免在 WebView 回调里销毁视图。
+void dropPrewarm(){if(!spareTab)return;dropSpare();scheduleSpare(4000);if(testing)log("spare prewarm dropped");}
+// 重试的视频正是备用页停着的页面（比如上次拿到 HTTP 错误页）时，导航过去只差 # 后面，只会跳锚点：
+// 不载入新页面，也没有 NavigationStarting，永远等不到完成。这时改成重新加载；页面已不带 #bs-prewarm 就不重试，
+// 否则重新加载出来的视频会在后台自己播放。
+enum class PrewarmLoad{navigate,reload,none};
+PrewarmLoad prewarmLoad(const std::wstring& source,const std::wstring& target){
+    const auto page=[](const std::wstring& u){return u.substr(0,u.find(L'#'));};
+    if(page(source)!=page(target))return PrewarmLoad::navigate;
+    return source==target?PrewarmLoad::reload:PrewarmLoad::none;
+}
+std::wstring currentSource(Tab* t);
 void prewarmVideo(const std::wstring& uri){
-    if(memoryPressure||uri.size()>4096||!trusted(uri)||!spareTab||!spareTab->warm||!spareTab->view)return;auto key=videoTabKey(uri);if(key.empty()||spareTab->prewarmKey==key)return;
+    if(memoryPressure||uri.size()>4096||!trusted(uri)||!spareTab||!spareTab->warm||!spareTab->view)return;auto key=videoTabKey(uri);if(key.empty())return;
+    if(spareTab->prewarmKey==key){
+        // 首页重新载入后不知道备用页的状态，再次悬停时直接告诉它；这次悬停也重新计 45 秒。
+        notifyPrewarm(key,spareTab->prewarmReady?"ready":"loading");
+        SetTimer(windowHandle,prewarmDropTimer,45000,nullptr);
+        return;
+    }
     for(auto t:videoTabs())if(t->key==key)return;
     const auto target=videoNavigationUrl(uri.substr(0,uri.find(L'#'))+L"#bs-prewarm",key);
     if(target.size()>4096)return; // 带预加载标记的地址也要能被 videoTabKey 识别
-    if(!spareTab->prewarmKey.empty())notifyPrewarm(spareTab->prewarmKey,"none");spareTab->prewarmKey=key;notifyPrewarm(key,"loading");
-    spareTab->view->Navigate(target.c_str());SetTimer(windowHandle,prewarmDropTimer,45000,nullptr);if(testing)log("spare prewarm "+utf8(key));
+    const auto load=prewarmLoad(currentSource(spareTab),target);
+    if(load==PrewarmLoad::none)return;
+    clearPrewarm(spareTab);
+    spareTab->prewarmKey=key;notifyPrewarm(key,"loading");
+    SetTimer(windowHandle,prewarmDropTimer,45000,nullptr);
+    if(FAILED(load==PrewarmLoad::reload?spareTab->view->Reload():spareTab->view->Navigate(target.c_str()))){clearPrewarm(spareTab);return;}
+    if(testing)log("spare prewarm "+utf8(key));
 }
 // Windows computes the low-memory threshold. Sample its notification on the UI thread so WebView calls stay in their apartment.
 constexpr UINT_PTR memoryPressureTimer=7792;
@@ -228,13 +278,14 @@ std::wstring videoPart(const std::wstring& uri,const std::wstring& key){
     const auto params=uri.substr(query+1,end-query-1);std::wsmatch m;
     return std::regex_search(params,m,part)?m[1].str():std::wstring{};
 }
-std::wstring currentSource(Tab* t);
 bool differentVideoPart(const std::wstring& target,const std::wstring& current,const std::wstring& key){
     const auto part=videoPart(target,key),previous=videoPart(current,key);
     return !part.empty()&&part!=(previous.empty()?L"1":previous);
 }
 bool prewarmedFor(const std::wstring& uri,const std::wstring& key){
     if(!spareTab||!spareTab->warm||!spareTab->controller||!spareTab->view||spareTab->prewarmKey!=key)return false;
+    // 只有跟踪到的导航（正在加载或已确认 ready）才算数，否则点开会直接显示备用页里留下的错误页。
+    if(!spareTab->prewarmReady&&!spareTab->prewarmNavigation)return false;
     const auto source=currentSource(spareTab);
     return videoTabKey(source)==key&&!differentVideoPart(uri,source,key)&&!differentVideoPart(source,uri,key);
 }
@@ -259,14 +310,15 @@ void openVideoTab(const std::wstring& requested,const std::wstring& key,Tab* ope
         return;
     }
     for(const size_t limit=memorySaver()?3:maxVideoTabs;list.size()>=limit;list=videoTabs()){Tab* oldest{};for(auto t:list)if(t!=activeTab&&(!oldest||t->used<oldest->used))oldest=t;if(!oldest)break;closeTab(oldest);}
-    if(prewarmedFor(uri,key)){
-        auto t=spareTab;spareTab=nullptr;notifyPrewarm(t->prewarmKey,"none");t->spare=t->warm=false;t->prewarmKey.clear();t->video=true;t->url=uri;t->key=key;t->opener=opener;t->order=++tabClock;t->used=t->order;dockSync();tabMemory(t,false);
-        RECT rc{};GetClientRect(windowHandle,&rc);t->controller->put_Bounds(rc);t->pendingShow=true;log("video view opened (prewarmed)");
-        t->view->ExecuteScript(L"window.BiliSpace?.prewarmShown?.()",nullptr);revealPendingTab(t);if(t->pendingShow)SetTimer(windowHandle,pendingRevealTimer,300,nullptr); // 已经准备好了，直接显示
-        scheduleSpare(6000);return;
-    }
     if(spareTab&&spareTab->warm&&spareTab->controller&&spareTab->view){
-        auto t=spareTab;spareTab=nullptr;notifyPrewarm(t->prewarmKey,"none");t->spare=t->warm=false;t->prewarmKey.clear();t->video=true;t->url=uri;t->key=key;t->opener=opener;t->order=++tabClock;t->used=t->order;dockSync();tabMemory(t,false);
+        const bool hit=prewarmedFor(uri,key);
+        KillTimer(windowHandle,prewarmDropTimer);
+        auto t=spareTab;spareTab=nullptr;clearPrewarm(t);t->spare=t->warm=false;t->video=true;t->url=uri;t->key=key;t->opener=opener;t->order=++tabClock;t->used=t->order;dockSync();tabMemory(t,false);
+        if(hit){
+            RECT rc{};GetClientRect(windowHandle,&rc);t->controller->put_Bounds(rc);t->pendingShow=true;log("video view opened (prewarmed)");
+            t->view->ExecuteScript(L"window.BiliSpace?.prewarmShown?.()",nullptr);revealPendingTab(t);if(t->pendingShow)SetTimer(windowHandle,pendingRevealTimer,300,nullptr); // 已经准备好了，直接显示
+            scheduleSpare(6000);return;
+        }
         ICoreWebView2Controller2* c2{};if(SUCCEEDED(t->controller->QueryInterface(__uuidof(ICoreWebView2Controller2),reinterpret_cast<void**>(&c2)))){COREWEBVIEW2_COLOR color{255,BYTE(surfaceDark?22:250),BYTE(surfaceDark?22:250),BYTE(surfaceDark?24:250)};c2->put_DefaultBackgroundColor(color);c2->Release();}
         RECT rc{};GetClientRect(windowHandle,&rc);t->controller->put_Bounds(rc);t->pendingShow=true;SetTimer(windowHandle,pendingRevealTimer,8000,nullptr);
         t->view->Navigate(uri.c_str());log("video view opened (prepared)");if(testing)log("video navigate started @"+std::to_string(GetTickCount64()));

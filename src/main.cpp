@@ -1267,6 +1267,8 @@ void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Enviro
             auto historyChanged=callback<ICoreWebView2HistoryChangedEventHandler,ICoreWebView2*,IUnknown*>([](ICoreWebView2* sender,IUnknown*){ViewScope scope(sender);pushNavigationState();if(scope.active)chromePush();return S_OK;});view->add_HistoryChanged(historyChanged,&token);historyChanged->Release();
             auto sourceChanged=callback<ICoreWebView2SourceChangedEventHandler,ICoreWebView2*,ICoreWebView2SourceChangedEventArgs*>([](ICoreWebView2* sender,auto args){ViewScope scope(sender);
                 syncTabSource(sender);BOOL document{};args->get_IsNewDocument(&document);
+                if(spareTab&&spareTab->view==sender&&spareTab->prewarmReady)
+                    checkPrewarmSource(spareTab,currentSource(spareTab));
                 if(document){if(auto* tab=tabForView(sender)){
                     clearNativePip(tab,false);
                     if(tab->webFullscreen){tab->webFullscreen=false;if(scope.active){dockSync();chromeExecute(L"window.BiliSpace?.setWebFullscreen?.(false)");}}
@@ -1277,6 +1279,10 @@ void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Enviro
             auto nh=callback<ICoreWebView2NavigationStartingEventHandler,ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs*>([](ICoreWebView2* sender,auto args){ViewScope scope(sender);
                 LPWSTR u{};args->get_Uri(&u);std::wstring uri=u?u:L"";CoTaskMemFree(u);
                 BOOL redirected{};args->get_IsRedirected(&redirected);bool history=false;ICoreWebView2NavigationStartingEventArgs3* a3{};
+                if(spareTab&&spareTab->view==sender&&!spareTab->prewarmKey.empty()){
+                    UINT64 id{};
+                    if(SUCCEEDED(args->get_NavigationId(&id)))startPrewarmNavigation(spareTab,id,uri,redirected);
+                }
                 if(SUCCEEDED(args->QueryInterface(IID_ICoreWebView2NavigationStartingEventArgs3,reinterpret_cast<void**>(&a3)))&&a3){
                     COREWEBVIEW2_NAVIGATION_KIND kind=COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
                     if(SUCCEEDED(a3->get_NavigationKind(&kind)))history=kind!=COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
@@ -1298,7 +1304,25 @@ void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Enviro
             auto cacheResponse=callback<ICoreWebView2WebResourceResponseReceivedEventHandler,ICoreWebView2*,ICoreWebView2WebResourceResponseReceivedEventArgs*>([](ICoreWebView2*,auto args){localShell::observe(args);return S_OK;});ICoreWebView2_2* responseEvents{};if(SUCCEEDED(view->QueryInterface(__uuidof(ICoreWebView2_2),reinterpret_cast<void**>(&responseEvents)))){responseEvents->add_WebResourceResponseReceived(cacheResponse,&token);responseEvents->Release();}cacheResponse->Release();
             auto ph=callback<ICoreWebView2NewWindowRequestedEventHandler,ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs*>([env](ICoreWebView2* sender,auto args){ViewScope scope(sender);LPWSTR uri{};args->get_Uri(&uri);if(uri){if(authProvider50(uri))authPopup50(env,args);else{args->put_Handled(TRUE);webview->Navigate(uri);}CoTaskMemFree(uri);}return S_OK;});view->add_NewWindowRequested(ph,&token);ph->Release();
             auto fh=callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler,ICoreWebView2*,IUnknown*>([](ICoreWebView2* sender,IUnknown*){ViewScope scope(sender);BOOL on{};sender->get_ContainsFullScreenElement(&on);if(!scope.active){if(on||!full)return S_OK;BOOL visible{};if(activeTab&&activeTab->view)activeTab->view->get_ContainsFullScreenElement(&visible);if(visible)return S_OK;}if(testing)log(std::string("fullscreen event ")+(on?"on":"off")+(scope.active?"":" (background page)"));toggleFull(on);return S_OK;});view->add_ContainsFullScreenElementChanged(fh,&token);fh->Release();
-            auto ready=callback<ICoreWebView2NavigationCompletedEventHandler,ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs*>([](ICoreWebView2* sender,auto args){ViewScope scope(sender);{Tab* pw=tabForView(sender);if(pw&&pw==spareTab&&!pw->prewarmKey.empty()){LPWSTR src{};sender->get_Source(&src);const bool real=src&&wcsncmp(src,L"about:",6)!=0;CoTaskMemFree(src);if(real)notifyPrewarm(pw->prewarmKey,"ready");}}if(!scope.active)revealPendingTab(tabForView(sender));else chromePush();BOOL success{};args->get_IsSuccess(&success);if(!success){COREWEBVIEW2_WEB_ERROR_STATUS status{};args->get_WebErrorStatus(&status);if(status==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED)return S_OK;if(offlineStatus(status)){LPWSTR src{};sender->get_Source(&src);std::wstring failed=src?src:L"";CoTaskMemFree(src);if(showOfflinePage(sender,failed)){if(scope.active){surfaceWaiting=false;KillTimer(windowHandle,75);KillTimer(windowHandle,76);controller->put_IsVisible(TRUE);}execute("window.BiliSpace?.setLoading(false)");log("navigation offline");return S_OK;}}}if(testing&&!success){COREWEBVIEW2_WEB_ERROR_STATUS error{};args->get_WebErrorStatus(&error);log("test navigation error: "+std::to_string(int(error)));}if(!IsWindowVisible(windowHandle))execute("window.BiliSpace?.pauseForTray()");if(success){if(scope.active)surfaceCommitted=true;execute("window.__bsPaintReady?.()");}else if(scope.active){surfaceWaiting=false;KillTimer(windowHandle,75);KillTimer(windowHandle,76);controller->put_IsVisible(TRUE);}if(success&&!startupTarget.empty()){LPWSTR source{};webview->get_Source(&source);std::wstring current=source?source:L"";CoTaskMemFree(source);if(current.rfind(L"about:blank",0)==0||current.rfind(L"data:text/html",0)==0)SetTimer(windowHandle,73,lifecyclePreview?1200:180,nullptr);}execute(success?"window.BiliSpace?.setLoading(false)":"window.BiliSpace?.setLoading(false,true)");if(viewScopeActive)chromeExecute(L"window.BiliSpace?.clearSearchBusy?.()");if(success){noteFirstHomeNavigation(sender);log("navigation completed");}else{COREWEBVIEW2_WEB_ERROR_STATUS why{};args->get_WebErrorStatus(&why);LPWSTR at{};sender->get_Source(&at);std::string where=at?utf8(at).substr(0,80):"";CoTaskMemFree(at);log("navigation failed: status "+std::to_string(int(why))+" "+where);}return S_OK;});view->add_NavigationCompleted(ready,&token);ready->Release();
+            auto ready=callback<ICoreWebView2NavigationCompletedEventHandler,ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs*>([](ICoreWebView2* sender,auto args){ViewScope scope(sender);
+                BOOL success{};args->get_IsSuccess(&success);
+                if(spareTab&&spareTab->view==sender){
+                    // 旧导航的失败也不能给当前备用页加载离线提示。
+                    UINT64 id{};
+                    if(FAILED(args->get_NavigationId(&id))||spareTab->prewarmNavigation!=id)return S_OK;
+                    int status{};
+                    ICoreWebView2NavigationCompletedEventArgs2* details{};
+                    if(SUCCEEDED(args->QueryInterface(__uuidof(ICoreWebView2NavigationCompletedEventArgs2),reinterpret_cast<void**>(&details)))&&details){
+                        details->get_HttpStatusCode(&status);
+                        details->Release();
+                    }
+                    if(!finishPrewarmNavigation(spareTab,id,success,status,currentSource(spareTab)))return S_OK;
+                }
+                COREWEBVIEW2_WEB_ERROR_STATUS status{};
+                // A superseded preload can be cancelled after its view has been promoted for another video.
+                if(!success){args->get_WebErrorStatus(&status);if(status==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED)return S_OK;}
+                if(!scope.active)revealPendingTab(tabForView(sender));else chromePush();
+                if(!success){if(offlineStatus(status)){LPWSTR src{};sender->get_Source(&src);std::wstring failed=src?src:L"";CoTaskMemFree(src);if(showOfflinePage(sender,failed)){if(scope.active){surfaceWaiting=false;KillTimer(windowHandle,75);KillTimer(windowHandle,76);controller->put_IsVisible(TRUE);}execute("window.BiliSpace?.setLoading(false)");log("navigation offline");return S_OK;}}}if(testing&&!success){COREWEBVIEW2_WEB_ERROR_STATUS error{};args->get_WebErrorStatus(&error);log("test navigation error: "+std::to_string(int(error)));}if(!IsWindowVisible(windowHandle))execute("window.BiliSpace?.pauseForTray()");if(success){if(scope.active)surfaceCommitted=true;execute("window.__bsPaintReady?.()");}else if(scope.active){surfaceWaiting=false;KillTimer(windowHandle,75);KillTimer(windowHandle,76);controller->put_IsVisible(TRUE);}if(success&&!startupTarget.empty()){LPWSTR source{};webview->get_Source(&source);std::wstring current=source?source:L"";CoTaskMemFree(source);if(current.rfind(L"about:blank",0)==0||current.rfind(L"data:text/html",0)==0)SetTimer(windowHandle,73,lifecyclePreview?1200:180,nullptr);}execute(success?"window.BiliSpace?.setLoading(false)":"window.BiliSpace?.setLoading(false,true)");if(viewScopeActive)chromeExecute(L"window.BiliSpace?.clearSearchBusy?.()");if(success){noteFirstHomeNavigation(sender);log("navigation completed");}else{COREWEBVIEW2_WEB_ERROR_STATUS why{};args->get_WebErrorStatus(&why);LPWSTR at{};sender->get_Source(&at);std::string where=at?utf8(at).substr(0,80):"";CoTaskMemFree(at);log("navigation failed: status "+std::to_string(int(why))+" "+where);}return S_OK;});view->add_NavigationCompleted(ready,&token);ready->Release();
 }
 #include "startup49.hpp"
 
