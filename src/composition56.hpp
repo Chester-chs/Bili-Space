@@ -9,7 +9,7 @@ void stepActive(int direction);
 namespace comp{
 // IID_IDCompositionDevice; the MinGW header declares the interface without its GUID.
 constexpr GUID deviceIid{0xC37EA93A,0xE7AA,0x450D,{0xB1,0x6F,0x97,0x46,0xCB,0x04,0x07,0xF3}};
-struct View{ICoreWebView2CompositionController* composition{};IDCompositionVisual* visual{};};
+struct View{ICoreWebView2CompositionController* composition{};IDCompositionVisual* visual{};bool staged=false,restoreSound=false;};
 IDCompositionDevice* device{};IDCompositionTarget* target{};IDCompositionVisual *root{},*contentLayer{},*chromeLayer{};bool ready=false,failed=false,tracking=false;
 std::map<ICoreWebView2Controller*,View> views;
 // Header view state: the regions it currently draws (physical client pixels) and whether a modal dialog takes all input.

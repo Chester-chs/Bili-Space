@@ -602,6 +602,7 @@ std::string script(){
     if(testing)s+="||host==='bili-space.local'";
     s+="))return;\nconst APP_INFO="+appInfo().dump()+";const INITIAL="+config.dump()+";const GM_INITIAL="+gm.dump()+";const RUNTIME="+proxyState().dump()+";const PLUGIN_TOKEN="+json(pluginToken()).dump()+";\n";
     s+="RUNTIME.platform='windows';\n";
+    s+="RUNTIME.directVideo=true;\n";
     s+="RUNTIME.memoryPressure="+std::string(memoryPressure?"true":"false")+";\n";
     s+=std::string("RUNTIME.firstRun=")+(firstRun?"true":"false")+";\n";
     s+="RUNTIME.chromeHost="+std::string(chromeHostEnabled()?"true":"false")+";\n";
@@ -609,7 +610,7 @@ std::string script(){
     s+="RUNTIME.legacyWin7=true;\n";
 #endif
     s+="RUNTIME.testing="+std::string(testing?"true":"false")+";\n";
-    s+=R"JS((()=>{const dark=INITIAL.theme==='dark'||(INITIAL.theme==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);const paint=()=>{if(location.pathname==='/__bili_space_chrome__')return true;if(!document.documentElement)return false;document.documentElement.style.setProperty('background-color',dark?'#161618':'#fafafa','important');const style=document.createElement('style');style.id='bs-navigation-surface';style.textContent='html,body'+(location.hostname==='space.bilibili.com'?'':',#app')+'{background-color:'+(dark?'#161618':'#fafafa')+'!important}';document.documentElement.append(style);return true;};if(!paint()){const observer=new MutationObserver(()=>{if(paint())observer.disconnect();});observer.observe(document,{childList:true,subtree:true});}window.__bsPaintReady=()=>setTimeout(()=>{if(document.documentElement&&chrome?.webview){getComputedStyle(document.documentElement).backgroundColor;chrome.webview.postMessage({type:'surface-ready'});}},32);if(RUNTIME.testing){window.__bsSurfaceSamples=[];const sample=()=>{if(document.documentElement)window.__bsSurfaceSamples.push(getComputedStyle(document.documentElement).backgroundColor);if(window.__bsSurfaceSamples.length<12)requestAnimationFrame(sample);};requestAnimationFrame(sample);}})();)JS";
+    s+=R"JS((()=>{const dark=INITIAL.theme==='dark'||(INITIAL.theme==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);const paint=()=>{if(location.pathname==='/__bili_space_chrome__')return true;if(!document.documentElement)return false;document.documentElement.style.setProperty('background-color',dark?'#161618':'#fafafa','important');const style=document.createElement('style');style.id='bs-navigation-surface';style.textContent='html,body'+(location.hostname==='space.bilibili.com'?'':',#app')+'{background-color:'+(dark?'#161618':'#fafafa')+'!important}';document.documentElement.append(style);return true;};if(!paint()){const observer=new MutationObserver(()=>{if(paint())observer.disconnect();});observer.observe(document,{childList:true,subtree:true});}window.__bsPaintReady=()=>setTimeout(()=>{if(document.documentElement&&chrome?.webview){getComputedStyle(document.documentElement).backgroundColor;chrome.webview.postMessage({type:'surface-ready'});}},32);if(RUNTIME.chromeHost&&location.pathname!=='/__bili_space_chrome__')document.addEventListener('playing',e=>{if(e.target instanceof HTMLMediaElement&&!window.__bsEarlyPlay){window.__bsEarlyPlay=true;window.__bsPaintReady();}},true);if(RUNTIME.testing){window.__bsSurfaceSamples=[];const sample=()=>{if(document.documentElement)window.__bsSurfaceSamples.push(getComputedStyle(document.documentElement).backgroundColor);if(window.__bsSurfaceSamples.length<12)requestAnimationFrame(sample);};requestAnimationFrame(sample);}})();)JS";
     auto settings=assetText(L"assets/settings.svg"), sparkles=assetText(L"assets/sparkles.svg");
     s+="const ICON_SETTINGS="+json(settings).dump()+", ICON_SPARKLES="+json(sparkles).dump()+", ICON_MESSAGE="+json(assetText(L"assets/message-square-more.svg")).dump()+";\n";
     s+="const ICON_FRAMES="+json(assetText(L"assets/frame-interpolation.svg")).dump()+";\n";
@@ -695,6 +696,8 @@ void applyZoom(){
     if(!controller)return;
     double z=baseZoom();
     zoomBase=z;z=std::clamp(z*manualZoom,.25,5.0);zoomApplied=z;if(!zoomDeferred){controller->put_ZoomFactor(z);if(!full)chromeZoom(z);}
+    // The spare view follows, so a video opened in it does not change zoom (and lay out again) while it loads.
+    if(!zoomDeferred&&spareTab&&spareTab->controller&&spareTab->controller!=controller)matchZoom(spareTab->controller);
     if(activeTab&&activeTab->view){wchar_t call[80];swprintf(call,80,L"window.BiliSpace?.setPageZoom?.(%.4f)",z);activeTab->view->ExecuteScript(call,nullptr);}
 }
 void fit(){chromePlace();if(controller){RECT rc;GetClientRect(windowHandle,&rc);controller->put_Bounds(rc);applyZoom();}}
@@ -986,7 +989,12 @@ void receive(ICoreWebView2WebMessageReceivedEventArgs* args){
             else if(action=="fullscreen")toggleFull(!full);
         }else if(type=="navigate"){
             auto uri=wide(m.value("url",std::string{}));
-            if(viewScopeActive&&webview&&uri.size()<=4096&&trusted(uri))webview->Navigate(uri.c_str());
+            if(webview&&uri.size()<=4096&&trusted(uri)){
+                // The page cancelled its own navigation before sending this: a video link still opens in the dock when its
+                // page stopped being the visible tab in between (another video's reveal); only a plain navigation needs it visible.
+                const bool routed=!videoTabKey(uri).empty()&&routeTabNavigation(webview,uri);
+                if(!routed&&viewScopeActive)webview->Navigate(uri.c_str());
+            }
         }else if(type=="load-ai"){
 #ifndef BILI_LEGACY_WIN7
             // Only pages that start super-resolution or interpolation receive the WebGPU libraries.
@@ -1229,13 +1237,13 @@ void noteFirstHomeNavigation(ICoreWebView2* view){
     if(browserPage){completed=true;markCrashMilestone("first home navigation completed");}
 }
 #include "home_start.hpp"
-void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Environment* env){
+void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Environment* env,bool pageCache){
             if(homeTab&&homeTab->view==view)watchWebViewProcessFailure(view,"home");
             {EventRegistrationToken zoomToken;
             // A zoom change the client did not make is the user's own: remember it relative to the client's zoom.
             auto zoomed=callback<ICoreWebView2ZoomFactorChangedEventHandler,ICoreWebView2Controller*,IUnknown*>([](ICoreWebView2Controller* sender,IUnknown*){
                 if(sender!=controller||zoomAnimating)return S_OK;double now=1;sender->get_ZoomFactor(&now);
-                if(std::abs(now-zoomApplied)>.001&&zoomBase>0){manualZoom=std::clamp(now/zoomBase,.25,5.0);zoomApplied=now;if(!full)chromeZoom(now);}
+                if(std::abs(now-zoomApplied)>.001&&zoomBase>0){manualZoom=std::clamp(now/zoomBase,.25,5.0);zoomApplied=now;if(!full)chromeZoom(now);if(spareTab&&spareTab->controller&&spareTab->controller!=controller)matchZoom(spareTab->controller);}
                 return S_OK;});c->add_ZoomFactorChanged(zoomed,&zoomToken);zoomed->Release();}
             EventRegistrationToken acceleratorToken;
             auto accelerator=callback<ICoreWebView2AcceleratorKeyPressedEventHandler,ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs*>([](ICoreWebView2Controller* sender,auto args){ViewScope scope(sender);
@@ -1300,9 +1308,18 @@ void wireView(ICoreWebView2Controller* c,ICoreWebView2* view,ICoreWebView2Enviro
                 else{if(site||(testing&&uri.rfind(L"https://bili-space.local/",0)==0)){if(scope.active){surfaceCommitted=false;surfaceWaiting=false;}}execute("window.BiliSpace?.beginNavigation("+json(utf8(uri)).dump()+")");}
                 return S_OK;
             });view->add_NavigationStarting(nh,&token);nh->Release();
-            view->AddWebResourceRequestedFilter(L"*",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);auto localResource=callback<ICoreWebView2WebResourceRequestedEventHandler,ICoreWebView2*,ICoreWebView2WebResourceRequestedEventArgs*>([env](ICoreWebView2*,auto args){localShell::handle(args,env);return S_OK;});view->add_WebResourceRequested(localResource,&token);localResource->Release();
-            auto cacheResponse=callback<ICoreWebView2WebResourceResponseReceivedEventHandler,ICoreWebView2*,ICoreWebView2WebResourceResponseReceivedEventArgs*>([](ICoreWebView2*,auto args){localShell::observe(args);return S_OK;});ICoreWebView2_2* responseEvents{};if(SUCCEEDED(view->QueryInterface(__uuidof(ICoreWebView2_2),reinterpret_cast<void**>(&responseEvents)))){responseEvents->add_WebResourceResponseReceived(cacheResponse,&token);responseEvents->Release();}cacheResponse->Release();
-            auto ph=callback<ICoreWebView2NewWindowRequestedEventHandler,ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs*>([env](ICoreWebView2* sender,auto args){ViewScope scope(sender);LPWSTR uri{};args->get_Uri(&uri);if(uri){if(authProvider50(uri))authPopup50(env,args);else{args->put_Handled(TRUE);webview->Navigate(uri);}CoTaskMemFree(uri);}return S_OK;});view->add_NewWindowRequested(ph,&token);ph->Release();
+            // The bundled static files live on s1. Only documents can be served by the per-account page cache.
+            // Audio/video ranges and unrelated API traffic must not take a synchronous trip to the UI thread.
+            view->AddWebResourceRequestedFilter(L"https://s1.hdslb.com/*",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            // 精简页面拦下的埋点上报和广告采集（localShell::unwanted）也只登记这两个域名，不再让每个请求都绕到界面线程。
+            for(const auto* pattern:{L"https://data.bilibili.com/*",L"https://cm.bilibili.com/*"})view->AddWebResourceRequestedFilter(pattern,COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            // Only the home view shows the pages kept in the per-account document cache. A video view never does (its site
+            // pages return to home), so its document requests and responses skip the trip through this UI thread.
+            if(pageCache)for(const auto* pattern:{L"https://www.bilibili.com/*",L"https://t.bilibili.com/*",L"https://space.bilibili.com/*",L"https://message.bilibili.com/*"})
+                view->AddWebResourceRequestedFilter(pattern,COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+            auto localResource=callback<ICoreWebView2WebResourceRequestedEventHandler,ICoreWebView2*,ICoreWebView2WebResourceRequestedEventArgs*>([env](ICoreWebView2*,auto args){localShell::handle(args,env);return S_OK;});view->add_WebResourceRequested(localResource,&token);localResource->Release();
+            if(pageCache){auto cacheResponse=callback<ICoreWebView2WebResourceResponseReceivedEventHandler,ICoreWebView2*,ICoreWebView2WebResourceResponseReceivedEventArgs*>([](ICoreWebView2*,auto args){localShell::observe(args);return S_OK;});ICoreWebView2_2* responseEvents{};if(SUCCEEDED(view->QueryInterface(__uuidof(ICoreWebView2_2),reinterpret_cast<void**>(&responseEvents)))){responseEvents->add_WebResourceResponseReceived(cacheResponse,&token);responseEvents->Release();}cacheResponse->Release();}
+            auto ph=callback<ICoreWebView2NewWindowRequestedEventHandler,ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs*>([env](ICoreWebView2* sender,auto args){ViewScope scope(sender);LPWSTR uri{};args->get_Uri(&uri);if(uri){if(authProvider50(uri))authPopup50(env,args);else{args->put_Handled(TRUE);if(!viewScopeActive||videoTabKey(uri).empty()||!routeTabNavigation(sender,uri))sender->Navigate(uri);}CoTaskMemFree(uri);}return S_OK;});view->add_NewWindowRequested(ph,&token);ph->Release();
             auto fh=callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler,ICoreWebView2*,IUnknown*>([](ICoreWebView2* sender,IUnknown*){ViewScope scope(sender);BOOL on{};sender->get_ContainsFullScreenElement(&on);if(!scope.active){if(on||!full)return S_OK;BOOL visible{};if(activeTab&&activeTab->view)activeTab->view->get_ContainsFullScreenElement(&visible);if(visible)return S_OK;}if(testing)log(std::string("fullscreen event ")+(on?"on":"off")+(scope.active?"":" (background page)"));toggleFull(on);return S_OK;});view->add_ContainsFullScreenElementChanged(fh,&token);fh->Release();
             auto ready=callback<ICoreWebView2NavigationCompletedEventHandler,ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs*>([](ICoreWebView2* sender,auto args){ViewScope scope(sender);
                 BOOL success{};args->get_IsSuccess(&success);
@@ -1438,7 +1455,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_CLOSE:log(std::string("close requested, ")+(closeToTray()?"to tray":"exit"));if(updateRequired){DestroyWindow(hwnd);return 0;}if(pip&&!trayExitRequested){togglePip(false);return 0;}if(testing&&!lifecyclePreview&&!trayReady){DestroyWindow(hwnd);return 0;}if(!closePending){rememberWindow();if(closeToTray()){closeNativePipForTray();execute("window.BiliSpace?.pauseForTray()");}closePending=true;GetWindowRect(hwnd,&closeRect);ShowWindow(hwnd,SW_HIDE);PostMessageW(hwnd,WM_APP+72,0,0);}return 0; // 没有关闭动画：窗口先消失，收尾在后面做
     case WM_TIMER:if(wp==memoryPressureTimer){pollMemoryPressure();taskGroup::sync();return 0;}if(wp==7790){account50::snapshot();return 0;}if(wp==7772){flushConfig();return 0;}if(wp==homeStart::saveTimer){homeStart::saveNow();return 0;}if(wp==7773){KillTimer(hwnd,wp);sizeFitPending=false;lastSizeFit=GetTickCount64();fit();return 0;}if(wp==7770){double t=std::min(1.0,(GetTickCount64()-zoomStart)/200.0),e=1-std::pow(1-t,3);
         if(!zoomCtl||!activeTab||activeTab->controller!=zoomCtl||full){KillTimer(hwnd,wp);zoomAnimating=false;return 0;}
-        double z=zoomFrom+(zoomTo-zoomFrom)*e;zoomCtl->put_ZoomFactor(z);chromeZoom(z);if(t>=1){KillTimer(hwnd,wp);zoomAnimating=false;}return 0;}if(wp==7765){returnFromFull();return 0;}if(wp==7766){KillTimer(hwnd,wp);if(fullPhase==FullPhase::entering&&liveReady)finishEnter();return 0;}if(wp==7767){KillTimer(hwnd,wp);if(fullExitCrossfade){fullExitCrossfade=false;comp::settleContent();comp::clearUnder(false);fullSettledAt=GetTickCount64();dockLayout();}return 0;}if(wp==7762){KillTimer(hwnd,wp);comp::settleChrome();return 0;}if(wp==7761){KillTimer(hwnd,wp);if(fullPhase==FullPhase::entering&&cropGrowing){liveReady=true;if(GetTickCount64()>=growUntil)finishEnter();}else fullscreenReady({});return 0;}if(wp==7760){KillTimer(hwnd,wp);comp::settleContent();if(fullPhase==FullPhase::entering){fullPhase=FullPhase::entered;comp::clearUnder(true);comp::settleChrome();fullSettledAt=GetTickCount64();}return 0;}if(wp==7756||wp==7758){KillTimer(hwnd,wp);if(controller&&!IsIconic(hwnd)){RECT rc{};GetClientRect(hwnd,&rc);RECT shy=rc;shy.bottom=std::max(rc.top,rc.bottom-1);controller->put_Bounds(shy);controller->put_Bounds(rc);controller->NotifyParentWindowPositionChanged();}chromePlace();return 0;}if(wp==pendingRevealTimer){KillTimer(hwnd,pendingRevealTimer);revealPendingTabs();return 0;}if(wp==spareTimer){KillTimer(hwnd,spareTimer);warmSpareTab();return 0;}if(wp==prewarmDropTimer){KillTimer(hwnd,prewarmDropTimer);dropPrewarm();return 0;}if(wp==75){if(surfaceWaiting)InvalidateRect(hwnd,nullptr,FALSE);return 0;}if(wp==76){KillTimer(hwnd,75);KillTimer(hwnd,76);surfaceWaiting=false;if(controller)controller->put_IsVisible(TRUE);execute("window.BiliSpace?.surfaceRevealed?.()");return 0;}if(wp==73){KillTimer(hwnd,73);auto target=startupTarget;startupTarget.clear();if(webview&&!target.empty()){markCrashMilestone("load home after splash");webview->Navigate(target.c_str());}return 0;}break;
+        double z=zoomFrom+(zoomTo-zoomFrom)*e;zoomCtl->put_ZoomFactor(z);chromeZoom(z);if(t>=1){KillTimer(hwnd,wp);zoomAnimating=false;if(spareTab&&spareTab->controller&&spareTab->controller!=zoomCtl)matchZoom(spareTab->controller);}return 0;}if(wp==7765){returnFromFull();return 0;}if(wp==7766){KillTimer(hwnd,wp);if(fullPhase==FullPhase::entering&&liveReady)finishEnter();return 0;}if(wp==7767){KillTimer(hwnd,wp);if(fullExitCrossfade){fullExitCrossfade=false;comp::settleContent();comp::clearUnder(false);fullSettledAt=GetTickCount64();dockLayout();}return 0;}if(wp==7762){KillTimer(hwnd,wp);comp::settleChrome();return 0;}if(wp==7761){KillTimer(hwnd,wp);if(fullPhase==FullPhase::entering&&cropGrowing){liveReady=true;if(GetTickCount64()>=growUntil)finishEnter();}else fullscreenReady({});return 0;}if(wp==7760){KillTimer(hwnd,wp);comp::settleContent();if(fullPhase==FullPhase::entering){fullPhase=FullPhase::entered;comp::clearUnder(true);comp::settleChrome();fullSettledAt=GetTickCount64();}return 0;}if(wp==7756||wp==7758){KillTimer(hwnd,wp);if(controller&&!IsIconic(hwnd)){RECT rc{};GetClientRect(hwnd,&rc);RECT shy=rc;shy.bottom=std::max(rc.top,rc.bottom-1);controller->put_Bounds(shy);controller->put_Bounds(rc);controller->NotifyParentWindowPositionChanged();}chromePlace();return 0;}if(wp==pendingRevealTimer){KillTimer(hwnd,pendingRevealTimer);revealPendingTabs();return 0;}if(wp==spareTimer){KillTimer(hwnd,spareTimer);warmSpareTab();return 0;}if(wp==prewarmDropTimer){KillTimer(hwnd,prewarmDropTimer);dropPrewarm();return 0;}if(wp==75){if(surfaceWaiting)InvalidateRect(hwnd,nullptr,FALSE);return 0;}if(wp==76){KillTimer(hwnd,75);KillTimer(hwnd,76);surfaceWaiting=false;if(controller)controller->put_IsVisible(TRUE);execute("window.BiliSpace?.surfaceRevealed?.()");return 0;}if(wp==73){KillTimer(hwnd,73);auto target=startupTarget;startupTarget.clear();if(webview&&!target.empty()){markCrashMilestone("load home after splash");webview->Navigate(target.c_str());}return 0;}break;
     case WM_APP+72:if(!closePending)return 0;closePending=false;if(closeToTray()){if(!trayReady&&!testing)installTray();if(trayReady){execute("window.BiliSpace?.pauseForTray()");ShowWindow(hwnd,SW_HIDE);SetWindowPos(hwnd,nullptr,closeRect.left,closeRect.top,closeRect.right-closeRect.left,closeRect.bottom-closeRect.top,SWP_NOZORDER|SWP_NOACTIVATE);windowRemembered=false;trayMemory(true);return 0;}}DestroyWindow(hwnd);return 0;
     // Shutdown/restart/sign-out: close the browser views properly so WebView2 writes its cookies (the login) to disk
     // instead of being killed mid-write, which left some users signed out after every boot.
@@ -1520,6 +1537,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
     browserArgs+=L" --autoplay-policy=no-user-gesture-required";
     // 让网页脚本引擎优先省内存：首页约省 70 MB，视频页约省 100 MB（两轮实测），首帧时间没有变化
     browserArgs+=L" --js-flags=--optimize-for-size";
+    // 本地提供的 B 站脚本（assets/web-copy，经 WebResourceRequested 返回）默认拿不到 V8 字节码缓存，每个页面都要重新编译。
+    // 打开 WebView2 的代码缓存后，第三次加载起直接用缓存：英国实测 3 个视频各 8 对，首帧中位数快 140–500 ms。
+    browserArgs+=L" --enable-features=msWebView2CodeCache";
     if(testing){wchar_t extra[4096]{};if(GetEnvironmentVariableW(L"BILI_TEST_BROWSER_ARGS",extra,4096))browserArgs+=L" "+std::wstring(extra);} // 对比启动参数用，只在测试版里有
     if(proxyEnabled)browserArgs+=L" --proxy-server=http://127.0.0.1:"+std::to_wstring(proxyPort)+L" --proxy-bypass-list=bili-space.local;127.0.0.1;localhost";
     SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",browserArgs.c_str());
@@ -1566,8 +1586,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
             markCrashMilestone("wire home view");
             controller=c;controller->AddRef();setSurface(config.value("theme",std::string("dark"))!="light");controller->get_CoreWebView2(&webview);fit();applyZoom();PostMessageW(windowHandle,restoreWebFocusMessage,0,0);
             homeTab=new Tab;homeTab->controller=controller;homeTab->view=webview;homeTab->used=++tabClock;tabs.push_back(homeTab);activeTab=homeTab;
-            wireView(controller,webview,env);if(!headerFirst)chromeHost::create(env);EventRegistrationToken token;
-            auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([resumeUrl](HRESULT hr,LPCWSTR id){if(testing)log("startup: injection registered");if(SUCCEEDED(hr)){injectionId=id;if(!testing)account50::restoreIfSignedOut();SetTimer(windowHandle,7790,10*60*1000,nullptr);if(loadRequiredUpdate()){homeStart::dismiss();markCrashMilestone("show required update");showRequiredUpdate();return S_OK;}std::wstring target=testing?L"https://bili-space.local/fixture.html":L"https://www.bilibili.com/";if(!testing&&trusted(resumeUrl))target=resumeUrl;markCrashMilestone("home navigation requested");log("initial navigate: "+utf8(target));scheduleSpare(8000);if(homeStart::showing||!homeStart::queued.empty()){
+            wireView(controller,webview,env,true);if(!headerFirst)chromeHost::create(env);EventRegistrationToken token;
+            auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([resumeUrl](HRESULT hr,LPCWSTR id){if(testing)log("startup: injection registered");if(SUCCEEDED(hr)){injectionId=id;if(!testing)account50::restoreIfSignedOut();SetTimer(windowHandle,7790,10*60*1000,nullptr);if(loadRequiredUpdate()){homeStart::dismiss();markCrashMilestone("show required update");showRequiredUpdate();return S_OK;}std::wstring target=testing?L"https://bili-space.local/fixture.html":L"https://www.bilibili.com/";if(!testing&&trusted(resumeUrl))target=resumeUrl;markCrashMilestone("home navigation requested");log("initial navigate: "+utf8(target));scheduleSpare(3000);if(homeStart::showing||!homeStart::queued.empty()){
                 // 本地导航还在（或用户已经在上面点了去处）：直接打开首页或点中的地址，不再经过启动页
                 homeStart::requested=true;
                 if(!homeStart::queued.empty())target=homeStart::queued;
