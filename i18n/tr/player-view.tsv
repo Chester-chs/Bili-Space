@@ -1,13 +1,13 @@
-1166	Enter fullscreen in the player, then try again.	請先用播放器開全螢幕，再試一次	プレーヤーを全画面にしてから、もう一度お試しください	플레이어를 전체 화면으로 전환한 후 다시 시도하세요	Activa la pantalla completa en el reproductor e inténtalo de nuevo.	Passez en plein écran dans le lecteur et réessayez.	Aktiviere den Vollbildmodus im Player und versuche es erneut.	Разверните плеер на весь экран и повторите попытку.	Ative a tela cheia no player e tente de novo.
-1167	Playback info	播放資訊	再生情報	재생 정보	Información de reproducción	Infos de lecture	Wiedergabeinfos	О воспроизведении	Informações de reprodução
-1168	Decoded size	解碼尺寸	デコード解像度	디코딩 해상도	Resolución decodificada	Résolution décodée	Dekodierte Auflösung	Разрешение потока	Resolução decodificada
-1169	Source FPS	原片幀率	ソースのフレームレート	원본 프레임률	FPS de origen	FPS source	Quellbildrate	Кадры исходника	FPS de origem
-1170	Enhanced output	增強輸出	補正後の出力	향상된 출력	Salida mejorada	Sortie améliorée	Verbesserte Ausgabe	После обработки	Saída aprimorada
-1171	Video bitrate	影片位元率	映像ビットレート	동영상 비트 전송률	Tasa de bits de vídeo	Débit vidéo	Video-Bitrate	Битрейт видео	Taxa de bits do vídeo
-1172	Buffered ahead	已緩衝時長	バッファ残量	버퍼 재생 시간	Búfer disponible	Lecture en mémoire	Gepuffert	Запас буфера	Tempo em buffer
-1173	Dropped frames	累計掉幀	ドロップフレーム	누적 누락 프레임	Fotogramas perdidos	Images perdues	Verworfene Frames	Пропущено кадров	Quadros perdidos
-1174	Original size	原尺寸播放	等倍表示	원본 크기로 보기	Tamaño original	Taille originale	Originalgröße	Исходный размер	Tamanho original
-1175	Switching…	切換緊	切り替え中	전환 중	Cambiando…	Changement…	Wechselt…	Переключение…	Alternando…
-1176	Native picture	原生畫面	元の映像	원본 화면	Imagen nativa	Image native	Natives Bild	Без обработки	Imagem nativa
-1177	nominal	標稱	公称	공칭	nominal	nominal	nominell	номинал	nominal
-1178	Stream	片源	ソース	소스	Fuente	Source	Quelle	Источник	Fonte
+1168	Enter fullscreen in the player, then try again.	請先用播放器開全螢幕，再試一次	プレーヤーを全画面にしてから、もう一度お試しください	플레이어를 전체 화면으로 전환한 후 다시 시도하세요	Activa la pantalla completa en el reproductor e inténtalo de nuevo.	Passez en plein écran dans le lecteur et réessayez.	Aktiviere den Vollbildmodus im Player und versuche es erneut.	Разверните плеер на весь экран и повторите попытку.	Ative a tela cheia no player e tente de novo.
+1169	Playback info	播放資訊	再生情報	재생 정보	Información de reproducción	Infos de lecture	Wiedergabeinfos	О воспроизведении	Informações de reprodução
+1170	Decoded size	解碼尺寸	デコード解像度	디코딩 해상도	Resolución decodificada	Résolution décodée	Dekodierte Auflösung	Разрешение потока	Resolução decodificada
+1171	Source FPS	原片幀率	ソースのフレームレート	원본 프레임률	FPS de origen	FPS source	Quellbildrate	Кадры исходника	FPS de origem
+1172	Enhanced output	增強輸出	補正後の出力	향상된 출력	Salida mejorada	Sortie améliorée	Verbesserte Ausgabe	После обработки	Saída aprimorada
+1173	Video bitrate	影片位元率	映像ビットレート	동영상 비트 전송률	Tasa de bits de vídeo	Débit vidéo	Video-Bitrate	Битрейт видео	Taxa de bits do vídeo
+1174	Buffered ahead	已緩衝時長	バッファ残量	버퍼 재생 시간	Búfer disponible	Lecture en mémoire	Gepuffert	Запас буфера	Tempo em buffer
+1175	Dropped frames	累計掉幀	ドロップフレーム	누적 누락 프레임	Fotogramas perdidos	Images perdues	Verworfene Frames	Пропущено кадров	Quadros perdidos
+1176	Original size	原尺寸播放	等倍表示	원본 크기로 보기	Tamaño original	Taille originale	Originalgröße	Исходный размер	Tamanho original
+1177	Switching…	切換緊	切り替え中	전환 중	Cambiando…	Changement…	Wechselt…	Переключение…	Alternando…
+1178	Native picture	原生畫面	元の映像	원본 화면	Imagen nativa	Image native	Natives Bild	Без обработки	Imagem nativa
+1179	nominal	標稱	公称	공칭	nominal	nominal	nominell	номинал	nominal
+1180	Stream	片源	ソース	소스	Fuente	Source	Quelle	Источник	Fonte
