@@ -26,6 +26,13 @@ std::wstring videoTabKey(const std::wstring& uri){
     if(std::regex_match(uri,m,live))return L"live"+m[1].str();
     return {};
 }
+// 普通 BV 地址缺少尾斜杠时，桌面站会先返回 301。只在导航前补齐，不重写查询串或片段。
+std::wstring videoNavigationUrl(std::wstring uri,const std::wstring& key){
+    if(!key.starts_with(L"BV")||uri.size()>=4096)return uri;
+    const auto path=L"https://www.bilibili.com/video/"+key;
+    if(uri.compare(0,uri.find_first_of(L"?#"),path)==0)uri.insert(path.size(),1,L'/');
+    return uri;
+}
 bool homeDestination(const std::wstring& uri){
     for(auto host:{L"www.bilibili.com",L"t.bilibili.com",L"space.bilibili.com",L"search.bilibili.com",L"message.bilibili.com",L"live.bilibili.com"})if(uri.rfind(std::wstring(L"https://")+host+L"/",0)==0)return true;
     return false;
@@ -154,7 +161,10 @@ void dropPrewarm(){if(!spareTab||spareTab->prewarmKey.empty())return;dropSpare()
 void prewarmVideo(const std::wstring& uri){
     if(memoryPressure||uri.size()>4096||!trusted(uri)||!spareTab||!spareTab->warm||!spareTab->view)return;auto key=videoTabKey(uri);if(key.empty()||spareTab->prewarmKey==key)return;
     for(auto t:videoTabs())if(t->key==key)return;
-    if(!spareTab->prewarmKey.empty())notifyPrewarm(spareTab->prewarmKey,"none");spareTab->prewarmKey=key;notifyPrewarm(key,"loading");auto target=uri.substr(0,uri.find(L'#'))+L"#bs-prewarm";spareTab->view->Navigate(target.c_str());SetTimer(windowHandle,prewarmDropTimer,45000,nullptr);if(testing)log("spare prewarm "+utf8(key));
+    const auto target=videoNavigationUrl(uri.substr(0,uri.find(L'#'))+L"#bs-prewarm",key);
+    if(target.size()>4096)return; // 带预加载标记的地址也要能被 videoTabKey 识别
+    if(!spareTab->prewarmKey.empty())notifyPrewarm(spareTab->prewarmKey,"none");spareTab->prewarmKey=key;notifyPrewarm(key,"loading");
+    spareTab->view->Navigate(target.c_str());SetTimer(windowHandle,prewarmDropTimer,45000,nullptr);if(testing)log("spare prewarm "+utf8(key));
 }
 // Windows computes the low-memory threshold. Sample its notification on the UI thread so WebView calls stay in their apartment.
 constexpr UINT_PTR memoryPressureTimer=7792;
@@ -228,8 +238,9 @@ bool prewarmedFor(const std::wstring& uri,const std::wstring& key){
     const auto source=currentSource(spareTab);
     return videoTabKey(source)==key&&!differentVideoPart(uri,source,key)&&!differentVideoPart(source,uri,key);
 }
-void openVideoTab(const std::wstring& uri,const std::wstring& key,Tab* opener=nullptr){
+void openVideoTab(const std::wstring& requested,const std::wstring& key,Tab* opener=nullptr){
     if(testing)log("video tab requested @"+std::to_string(GetTickCount64()));
+    const auto uri=videoNavigationUrl(requested,key);
     auto list=videoTabs();
     // An in-page recommendation can leave two tabs with the same BV. Prefer the requested part, then the visible tab.
     Tab* existing=nullptr;const auto part=videoPart(uri,key);
