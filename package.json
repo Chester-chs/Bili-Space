@@ -1,7 +1,7 @@
 {
   "name": "bili-space",
   "private": true,
-  "version": "0.99.0",
+  "version": "0.99.1",
   "scripts": {
     "test": "node --test tests/*.test.cjs"
   },
