@@ -103,7 +103,7 @@ setInterval(sponsorTick,250);
 var swipeCurrentVideo=()=>null;
 function enhanceTarget(){return swipeCurrentVideo()||playbackVideo();}
 function playbackVideo(){const main=[...new Set($$('.bpx-player-video-wrap video,#bilibili-player video,.bilibili-player-video video'))],all=main.length?main:$$('video').filter(v=>!v.closest('.video-page-card-small,.bili-video-card,.feed-card,.card-box,.rec-list,.recommend-list-v1'));return all.sort((a,b)=>{const score=v=>{const r=v.getBoundingClientRect();return (!v.hidden&&getComputedStyle(v).display!=='none'&&r.width>1&&r.height>1?100:0)+v.readyState;};return score(b)-score(a);})[0]||null;}
-const AD_SELECTORS = [
+const AD_SELECTOR = [
   '.recommended-swipe','.bili-feed4-layout .recommended-swipe',
   '.ad-report','.ad-floor-exp','.ad-floor-cover','.video-page-card-small.ad',
   '.video-page-special-card-small','.video-page-game-card-small',
@@ -114,8 +114,10 @@ const AD_SELECTORS = [
   'a[href*="specialRecommendByOp"]','[data-target-url*="specialRecommendByOp"]',
   '.left-entry a[href*="/blackboard/activity-"]','.left-entry .download-entry',
   '.left-entry a[href*="app.bilibili.com"]','.left-entry a[href*="bilibili.com/s16"]'
-];
+].join(',');
 const AD_CONTAINER = '.feed-card,.bili-video-card,.video-card,.video-page-card-small,.video-page-special-card-small,.ad-report,.ad-floor-exp,.video-page-special-card';
+const AD_LABEL = '.bili-video-card__info--text-ad,.bili-video-card__stats--text,[data-ad-label]';
+const FEED_CARD = '.feed-card,.bili-feed-card,.bili-video-card,.floor-single-card';
 let root, shadow, style, currentTab='appearance', lastFocus, scanTimer, gpu, interpolator;
 let status='未开启', pipActive=false, fullActive=false;
 let downloaderInfo={installed:false,mcp:false,running:false,message:'正在检测下载器…'};
@@ -476,7 +478,7 @@ function redirectWatchlater(){if(CHROME_VIEW||PREFS.watchlaterOpen!=='video')ret
   if(/^\/list\/watchlater\/?$/.test(path))bvid=url.searchParams.get('bvid')||'';else{const m=path.match(/^\/medialist\/play\/watchlater\/(BV[0-9A-Za-z]{10})/);if(m)bvid=m[1];}
   if(!/^BV[0-9A-Za-z]{10}$/.test(bvid))return false;const target=new URL('https://www.bilibili.com/video/'+bvid+'/');for(const key of ['p','t'])if(/^\d+(\.\d+)?$/.test(url.searchParams.get(key)||''))target.searchParams.set(key,url.searchParams.get(key));
   location.replace(target.href);return true;}
-function syncRoute(){
+function syncRoute({addedCards}={}){
   if(redirectWatchlater())return;
   const key=(chromeLocation||location).href,kind=pageKind();
   document.documentElement.dataset.bsPage=kind;if(CONTENT_VIEW)document.documentElement.dataset.bsHosted='true';syncFeedRoll();
@@ -488,7 +490,7 @@ function syncRoute(){
   if(kind==='video'&&key!==routeKey)scheduleVideoAlign();
   else{const toolbar=$('.video-toolbar-container');if(toolbar)toolbar.style.removeProperty('margin-top');}
   mountHomeBanner();
-  compactHomeFeed();syncPrewarmBadges();
+  compactHomeFeed(addedCards);syncPrewarmBadges();
   if(!shadow)return;
   if(CHROME_VIEW&&swipeOn!==(kind==='swipe'))setSwipeActive(kind==='swipe');
   syncVideoLink();syncVideoHome(kind==='video',routeArrived);if(kind!==reportedRoute){reportedRoute=kind;native('navigation-state',{action:'route',route:kind});}
@@ -530,45 +532,57 @@ function mountHomeBanner(){
     }
   }
 }
-// Writes only what changed, and reads styles only after every write: setting a card's markers and then asking for its
-// style straight away made the browser recompute styles once per card, hundreds of times each time the feed grew.
+// Avoid invalidating styles on cards whose markers haven't changed.
 const setData=(el,key,value)=>{if(el.dataset[key]!==value)el.dataset[key]=value;};
-const skeletonSince=new WeakMap();let stuckCheckTimer=0;
-function compactHomeFeed(){
-  if(pageKind()!=='home'||document.documentElement.dataset.bsSwipe)return;
+const skeletonSince=new WeakMap();let stuckCheckTimer=0,nextSkeletonCheck=Infinity;
+function homeFeedActive(){return pageKind()==='home'&&!document.documentElement.dataset.bsSwipe;}
+function compactHomeFeed(addedCards){
+  if(!homeFeedActive())return;
+  // A later batch may be the first pass after an older skeleton's three-second deadline.
+  if(Date.now()>=nextSkeletonCheck)addedCards=null;
+  if(!addedCards)nextSkeletonCheck=Infinity;
   const channelButton=$('.header-channel .header-channel-fixed-arrow');
   if(channelButton&&!channelButton.hasAttribute('aria-expanded')){
     channelButton.setAttribute('role','button');channelButton.tabIndex=0;
     channelButton.setAttribute('aria-label','展开分区');channelButton.setAttribute('aria-expanded','false');
   }
-  markAds();const inners=[],grids=[];
-  const cardSelector='.feed-card,.bili-feed-card,.bili-video-card,.floor-single-card';
+  if(addedCards)for(const card of addedCards)markAds(card);
+  else markAds();
+  const inners=[],grids=[];
   for(const layout of $$('.bili-feed4-layout')){
     const feeds=$$('.feed2',layout);
     const hosts=feeds.length?feeds:$$('.recommended-container_floor-aside,.recommended-container_overseas',layout);
     for(const host of hosts){
       setData(host,'bsFeed','grid');grids.push(host);
       setData(host,'bsPrefetch',String(!navigator.connection?.saveData));
-      for(const card of $$(cardSelector,host)){
+      const cards=addedCards?addedCards.filter(card=>host.contains(card)):$$(FEED_CARD,host);
+      for(const card of cards){
         // A promotion may itself contain video-card markup; never flatten its clipping box.
         if(PREFS.hideAds&&card.closest('[data-bs-ad=true]'))continue;
         const sentinel=card.closest('.load-more-anchor');
         if(sentinel){setData(sentinel,'bsFeed','sentinel');continue;}
         // Keep Vue-owned nodes and their event handlers; flatten layout boxes only.
-        const outer=card.parentElement.closest(cardSelector);
+        const outer=card.parentElement.closest(FEED_CARD);
         if(outer&&host.contains(outer))continue;
-        setData(card,'bsFeed','card');const inner=card.matches('.bili-video-card')?null:$('.bili-video-card',card);inners.push([card,inner]);
+        const inner=card.matches('.bili-video-card')?null:$('.bili-video-card',card);inners.push([card,inner]);
         for(let p=card.parentElement;p&&p!==host;p=p.parentElement)setData(p,'bsFeed','wrapper');
       }
     }
   }
-  for(const [card,inner] of inners){const empty=!!inner&&getComputedStyle(inner).display==='none';if(empty)setData(card,'bsEmpty','true');else if(card.dataset.bsEmpty)delete card.dataset.bsEmpty;}
+  // Read before enabling container queries on new cards. Interleaving these reads with
+  // data-bs-feed or data-bs-empty writes can force layout for each card in Chromium.
+  const emptyCards=inners.map(([,inner])=>!!inner&&getComputedStyle(inner).display==='none');
   // 一直停在灰色骨架的卡片（多半是被净化掉内容的广告位，B 站永远不会再填它）：3 秒后还是空的就收起来，不留灰块
   const now=Date.now();let pending=false;
-  for(const [card] of inners){const filled=!!card.querySelector('a[href]:not([href="javascript:;"]),img[src]:not([src=""])');
+  for(let i=0;i<inners.length;i++){
+    const [card]=inners[i];setData(card,'bsFeed','card');
+    if(emptyCards[i])setData(card,'bsEmpty','true');else if(card.dataset.bsEmpty)delete card.dataset.bsEmpty;
+    const filled=!!card.querySelector('a[href]:not([href="javascript:;"]),img[src]:not([src=""])');
     if(filled){if(card.dataset.bsStuck)delete card.dataset.bsStuck;skeletonSince.delete(card);continue;}
     if(!skeletonSince.has(card))skeletonSince.set(card,now);
-    if(now-skeletonSince.get(card)>=3000)setData(card,'bsStuck','true');else pending=true;}
+    const deadline=skeletonSince.get(card)+3000;
+    if(now>=deadline)setData(card,'bsStuck','true');
+    else{nextSkeletonCheck=Math.min(nextSkeletonCheck,deadline);pending=true;}}
   if(pending){clearTimeout(stuckCheckTimer);stuckCheckTimer=setTimeout(compactHomeFeed,3100);}
   filterHomeCards(inners.map(([card])=>card));
   for(const host of grids)wakeHomeLoader(host);
@@ -600,22 +614,26 @@ function readFeedCard(card){
     mid:Number(owner?.getAttribute('href').match(/space\.bilibili\.com\/(\d+)/)?.[1])||0,play:bvid&&stats?feedFilter.number(stats):null,duration:feedFilter.seconds(text('.bili-video-card__stats__duration')),
     followed:/已关注/.test(text('.bili-video-card__info--icon-text'))};
 }
-let askingCardFans=false;
+// 追加卡片时只把新卡片交进来：粉丝数还在查的时候，后面几批里待定的卡片也记下来，查完一起再看一遍。
+// 查过还是没有的 UP 主由 feedFilter 记着（和首页接口、精选共用），10 分钟内 reason 直接放行，不再是待定；以前查完立刻再查，一直请求下去
+let askingCardFans=false;const cardsAwaitingFans=new Set();
 function filterHomeCards(cards){
   if(typeof feedFilter==='undefined')return;
   const active=feedFilter.active(),badge=PREFS.watchedBadge!==false,watched=badge||active?feedFilter.watched():{},unknown=[];
   for(const card of cards){
     const item=active||badge?readFeedCard(card):null,why=item&&active?feedFilter.reason(item,{at:watched}):'';
-    if(why==='pending')unknown.push(item.mid);
+    if(why==='pending'){unknown.push(item.mid);cardsAwaitingFans.add(card);}else cardsAwaitingFans.delete(card);
     if(why&&why!=='pending')setData(card,'bsFiltered',why);else if(card.dataset.bsFiltered)delete card.dataset.bsFiltered;
     if(badge&&item?.bvid&&watched[item.bvid])setData(card,'bsSeen','true');else if(card.dataset.bsSeen)delete card.dataset.bsSeen;
   }
-  if(unknown.length&&!askingCardFans){askingCardFans=true;feedFilter.learnFans(unknown).finally(()=>{askingCardFans=false;filterHomeCards(cards.filter(c=>c.isConnected));});}
+  if(unknown.length&&!askingCardFans){askingCardFans=true;feedFilter.learnFans(unknown).finally(()=>{askingCardFans=false;const again=[...cardsAwaitingFans].filter(c=>c.isConnected);cardsAwaitingFans.clear();filterHomeCards(again);});}
 }
 // 看过的标准：看了一分钟，或者看了一半。登录后顺便把历史记录里最近的也算上（手机上看过的）。
 function watchWatched(){
   if(!PAGE_VIEW)return;
   setInterval(()=>{if(pageKind()!=='video'||document.hidden)return;const v=playbackVideo(),id=location.pathname.match(/\/video\/(BV\w{10})/)?.[1];if(id&&v&&!v.paused)markIfWatched(id,v);},5000);
+  // 别的视图（比如视频标签）把看过、不想看写进同一个 localStorage 时，首页会收到 storage 事件。追加卡片时只看新卡片，所以这时整页重跑一次
+  window.addEventListener('storage',e=>{if((e.key===null||e.key==='bs-watched'||e.key==='bs-feed-hidden')&&homeFeedActive())scheduleScan();});
 }
 function markIfWatched(id,v){if(typeof feedFilter!=='undefined'&&Number.isFinite(v.duration)&&v.currentTime>=Math.min(60,v.duration*.5))feedFilter.markWatched([id]);}
 async function importWatched(){
@@ -1612,7 +1630,6 @@ async function refreshAccount(force=false){
 
 function applyPreferences() {root?.style.setProperty('--bs-settings-zoom',String(Math.min(160,Math.max(80,Number(PREFS.settingsZoom)||100))/100));
   const html=document.documentElement;
-  syncRoute();
   const dark=PREFS.theme==='dark'||(PREFS.theme==='system'&&mediaTheme.matches);
   // Toy 是 UP 主自己做的小作品，配色、字体都是作品的一部分：只给顶栏让出位置，其余一概不改
   const toy=PAGE_VIEW&&pageKind(location)==='toy';
@@ -1627,6 +1644,7 @@ function applyPreferences() {root?.style.setProperty('--bs-settings-zoom',String
   html.dataset.bsAds=String(PREFS.hideAds);
   html.dataset.bsWatched=String(PREFS.watchedBadge!==false);applyFeedFilter();applyWallpaper();
   html.dataset.bsFixedFeed=String(Number.isInteger(PREFS.feedFixedColumns)&&PREFS.feedFixedColumns>=2&&PREFS.feedFixedColumns<=8);
+  syncRoute();
   if(PAGE_VIEW&&pageKind()==='video'&&(PREFS.fixedPlaybackSpeed||fixedPlaybackVideo))syncVideoPlaybackRate();
   if(swipe)swipeApplyPreferences();else syncAccessibleCc();
   html.dataset.bsAlways=String(PREFS.progressAlways);
@@ -1684,21 +1702,27 @@ function toast(text){
 function diagnostic(text){native('diagnostic',{message:text});}
 
 function markAds(scope=document){
-  for(const node of $$('[data-bs-ad=true]',scope))delete node.dataset.bsAd;
+  // An appended card can itself be an ad. Include it, not just its descendants.
+  const matches=selector=>{
+    const nodes=$$(selector,scope);
+    if(scope.matches?.(selector))nodes.push(scope);
+    return nodes;
+  };
+  const ads=new Set();
   // Never remove framework-owned nodes or infer ads from ordinary video/comment text.
-  for(const selector of AD_SELECTORS){
-    for(const node of $$(selector,scope)){
-      if(node.closest('#bilibili-player,.bpx-player-video-area'))continue;
-      const inner=node.closest(AD_CONTAINER)||node;
-      const card=inner.closest('.feed-card')||inner.closest('.bili-feed-card,.floor-single-card')||inner;
-      card.dataset.bsAd='true';
-    }
+  for(const node of matches(AD_SELECTOR)){
+    if(node.closest('#bilibili-player,.bpx-player-video-area'))continue;
+    const inner=node.closest(AD_CONTAINER)||node;
+    ads.add(inner.closest('.feed-card')||inner.closest('.bili-feed-card,.floor-single-card')||inner);
   }
-  for(const el of $$('.bili-video-card__info--text-ad,.bili-video-card__stats--text,[data-ad-label]',scope)){
+  for(const el of matches(AD_LABEL)){
     if(['广告','推广'].includes(el.textContent.trim())){
-      const inner=el.closest(AD_CONTAINER),card=inner?.closest('.feed-card')||inner?.closest('.bili-feed-card,.floor-single-card')||inner;if(card)card.dataset.bsAd='true';
+      const inner=el.closest(AD_CONTAINER),card=inner?.closest('.feed-card')||inner?.closest('.bili-feed-card,.floor-single-card')||inner;if(card)ads.add(card);
     }
   }
+  // Reused cards may stop being ads. Leave unchanged markers alone to avoid invalidating their layout.
+  for(const node of matches('[data-bs-ad=true]'))if(!ads.has(node))delete node.dataset.bsAd;
+  for(const node of ads)setData(node,'bsAd','true');
 }
 
 // IANA root-zone list, bundled snapshot; no per-description DNS/network lookup.
@@ -1822,9 +1846,47 @@ document.addEventListener('fullscreenchange',()=>{
   if(entering&&!fullStartSent&&fullRect&&Date.now()-fullRectAt<3000){fullStartSent=true;native('fullscreen-start',{rect:fullRect});}
   if(!entering)fullStartSent=false;
 });
-function scheduleScan(){
-  if(scanTimer)return;
-  scanTimer=setTimeout(()=>{scanTimer=0;pauseOffscreenLoops();syncRoute();markAds();linkifyDescriptions();cacheSpaceBackgrounds();applyAudioBoost();watchVideoLoading();syncAccessibleCc();const launcher=$('#__bilibili_thread_ripper_launcher__');if(launcher)launcher.style.setProperty('display','none','important');mountPlayerTools();if(PREFS.fiMode!=='off'&&(!interpolator||interpolator.video!==enhanceTarget()))startInterpolation();if(PREFS.srMode!=='off'&&(!gpu||gpu.video!==enhanceTarget()))startGpu();},180);
+// Only complete cards appended to an existing grid can skip the older cards.
+// Replacements, partial updates and changes outside the grid need a full pass.
+function appendedHomeCards(records){
+  const cards=[];
+  for(const record of records){
+    const parent=record.target;
+    if(record.type!=='childList'||record.removedNodes.length||!parent.closest?.('.bili-feed4-layout [data-bs-feed=grid]')||
+       parent.closest(FEED_CARD+',.load-more-anchor,[data-bs-ad=true]'))return null;
+    for(const node of record.addedNodes){
+      if(node.nodeType!==1)continue;
+      if(!node.matches(FEED_CARD))return null;
+      cards.push(node);
+    }
+  }
+  return cards.length?cards:null;
+}
+// The same target without spm_id_from. B站 also turns a protocol-relative link into an https one.
+function withoutSpm(href){
+  if(href==null)return null;
+  let url;try{url=new URL(href,location.href);}catch{return href;}
+  const query=url.search.slice(1).split('&').filter(part=>part&&!/^spm_id_from(=|$)/.test(part)).join('&');
+  return url.origin+url.pathname+(query?'?'+query:'')+url.hash;
+}
+let queuedFeedCards=null;
+function scheduleScan(cards=null){
+  // A full scan takes priority over any number of incremental batches in this window.
+  if(scanTimer){
+    if(!cards)queuedFeedCards=null;
+    else if(queuedFeedCards)for(const card of cards)queuedFeedCards.push(card);
+    return;
+  }
+  queuedFeedCards=cards;
+  scanTimer=setTimeout(()=>{
+    scanTimer=0;
+    const addedCards=queuedFeedCards;
+    queuedFeedCards=null;
+    pauseOffscreenLoops();
+    syncRoute({addedCards});
+    if(!homeFeedActive())markAds();
+    linkifyDescriptions();cacheSpaceBackgrounds();applyAudioBoost();watchVideoLoading();syncAccessibleCc();const launcher=$('#__bilibili_thread_ripper_launcher__');if(launcher)launcher.style.setProperty('display','none','important');mountPlayerTools();if(PREFS.fiMode!=='off'&&(!interpolator||interpolator.video!==enhanceTarget()))startInterpolation();if(PREFS.srMode!=='off'&&(!gpu||gpu.video!==enhanceTarget()))startGpu();
+  },180);
 }
 
 // Short wheel easing only: precision gestures retain the OS's own momentum.
@@ -1941,6 +2003,7 @@ const prewarmStates=new Map();
 function prewarmState(key,state){if(!key)return;if(state==='none')prewarmStates.delete(key);else prewarmStates.set(key,state);syncPrewarmBadges();}
 const PREWARM_CHECK='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 function syncPrewarmBadges(){if(!PAGE_VIEW||pageKind()!=='home')return;const on=!!PREFS.homePreload;
+  if(!on&&!$('.bs-pw-badge'))return;
   for(const card of document.querySelectorAll('.bili-feed4-layout .bili-video-card')){const cover=card.querySelector('.bili-video-card__image');if(!cover)continue;
     let badge=cover.querySelector(':scope>.bs-pw-badge');
     if(!on){badge?.remove();continue;}
@@ -4853,7 +4916,9 @@ function boot(){
   // One-time migration: profiles that never touched the category list still carry all 18.
   if(!Number(INITIAL.categoryPreset)&&Array.isArray(PREFS.categorySelection)&&PREFS.categorySelection.length===CATEGORIES.length)update({categorySelection:DEFAULT_CATEGORIES.slice(),categoryPreset:1});
   if(!PREFS.experimentalControlsV1)update({srMode:'off',fiMode:'off',experimentalControlsV1:true});
-  applyPreferences();markAds();linkifyDescriptions();cacheSpaceBackgrounds();mountHomeBanner();compactHomeFeed();mountPlayerTools();startGpu();startInterpolation();if(PREFS.srMode!=='off'){let warned=null;try{warned=localStorage.getItem('bs-test-warned');}catch{}const run=typeof PLUGIN_TOKEN!=='undefined'?PLUGIN_TOKEN:'';if(!run||warned!==run){try{localStorage.setItem('bs-test-warned',run);}catch{}toast('测试功能已开启：超分可能卡顿或闪烁。');}}refreshAccount();
+  applyPreferences(); // syncRoute already mounted the banner and compacted the active home feed.
+  if(!homeFeedActive())markAds();
+  linkifyDescriptions();cacheSpaceBackgrounds();mountPlayerTools();startGpu();startInterpolation();if(PREFS.srMode!=='off'){let warned=null;try{warned=localStorage.getItem('bs-test-warned');}catch{}const run=typeof PLUGIN_TOKEN!=='undefined'?PLUGIN_TOKEN:'';if(!run||warned!==run){try{localStorage.setItem('bs-test-warned',run);}catch{}toast('测试功能已开启：超分可能卡顿或闪烁。');}}refreshAccount();
   if(pageKind()==='search'&&document.readyState!=='complete')setLoading(true);watchSearchReady();
   window.addEventListener('load',()=>setLoading(false),{once:true});
   window.addEventListener('focus',()=>{refreshAccount();refreshMessageUnread(true);});
@@ -4871,13 +4936,52 @@ function boot(){
   window.addEventListener('pagehide',()=>{if(swipe)native('swipe-state',{on:false});});
   window.addEventListener('hashchange',syncRoute);
   // Danmaku and live-chat lines arrive many times a second and never need a page scan (ads, links, player tools).
-  const SCAN_QUIET='#bili-space-root,.bs-player-tool,.bs-cc-picker,.bs-gpu-canvas,.bili-danmaku-x-dm,.b-danmaku,#chat-items';
+  const SCAN_QUIET='#bili-space-root,.bs-player-tool,.bs-cc-picker,.bs-gpu-canvas,.bs-pw-badge,.home-card-blacklist-overlay[data-bili-space-inline=true],.bili-danmaku-x-dm,.b-danmaku,#chat-items';
   const observer=new MutationObserver(records=>{
     releaseDetachedLoops(records);
     if(accessibleCc&&(!accessibleCc.player.isConnected||(accessibleCc.panel&&!accessibleCc.panel.isConnected)))syncAccessibleCc();
     const home=document.documentElement.dataset.bsPage==='home';
-    if(records.some(r=>(r.type==='attributes'&&home&&r.target.matches?.('.feed-card,.bili-feed-card,.bili-video-card,.floor-single-card')&&r.target.closest?.('.bili-feed4-layout'))||((r.type==='characterData'||r.type==='childList')&&(r.target.nodeType===1?r.target:r.target.parentElement)?.closest('.basic-desc-info,.desc-info-text,#v_desc .info,.bili-video-card__stats--text,.bili-video-card__info--text-ad,[data-ad-label]'))||[...r.addedNodes].some(n=>n.nodeType===1&&!n.closest?.(SCAN_QUIET)))){scheduleScan();}
-  });observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style']});
+    // Only a marked card can stop being an ad through a change inside it. Other marked nodes
+    // match AD_SELECTOR themselves.
+    const inAdCard=node=>!!node?.closest('[data-bs-ad=true]')?.matches(FEED_CARD+','+AD_CONTAINER);
+    const needsScan=r=>{
+      const target=r.target.nodeType===1?r.target:r.target.parentElement;
+      // The carousel stays mounted while hidden as an ad and keeps rotating every 5 s
+      // (link, dots, text, tag). Nothing in it affects the cards.
+      if(home&&target?.closest('.recommended-swipe'))return false;
+      if(r.type==='attributes'){
+        if(!home)return false;
+        if(r.attributeName==='src')return !!target.closest('[data-bs-stuck=true]')||
+          (target.matches('img')&&!target.getAttribute('src')&&!!target.closest(FEED_CARD));
+        if((r.attributeName==='style'||r.attributeName==='hidden')&&!target.matches(FEED_CARD))return false;
+        if(!target.closest('.bili-feed4-layout'))return false;
+        if(r.attributeName==='id')return target.id==='slide_ad'||inAdCard(target);
+        return r.attributeName!=='class'||target.matches(FEED_CARD)||target.matches(AD_LABEL)||target.matches(AD_SELECTOR)||inAdCard(target);
+      }
+      if(target?.closest('.basic-desc-info,.desc-info-text,#v_desc .info,'+AD_LABEL))return true;
+      if(home&&r.removedNodes.length){
+        if(inAdCard(target))return true;
+        // Removing the last link or image can turn an existing card back into a skeleton.
+        if(target?.closest(FEED_CARD)&&[...r.removedNodes].some(n=>n.nodeType===1&&
+          (n.matches('a,img')||n.querySelector('a,img'))))return true;
+      }
+      return [...r.addedNodes].some(n=>n.nodeType===1&&!n.closest(SCAN_QUIET));
+    };
+    if(!home){if(records.some(needsScan))scheduleScan();return;}
+    // The bundled blocker adds owner classes and a button in the same delivery as the cards.
+    // Ignore its presentation changes without discarding other mutations in that batch.
+    const changes=records.filter(needsScan);
+    if(changes.length)scheduleScan(appendedHomeCards(changes));
+  });observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,
+    attributeFilter:['class','style','hidden','id','data-ad-label','src']});
+  // Links need their old value. Asking for old values above would also copy the inline style
+  // on every player and danmaku style change, so links get an observer of their own.
+  new MutationObserver(records=>{
+    if(document.documentElement.dataset.bsPage!=='home')return;
+    // B站 adds spm_id_from to a link on its first click or right-click; the carousel rotates its own link.
+    if(records.some(r=>r.target.closest(FEED_CARD)&&r.target.closest('.bili-feed4-layout')&&!r.target.closest('.recommended-swipe')&&
+      withoutSpm(r.oldValue)!==withoutSpm(r.target.getAttribute(r.attributeName))))scheduleScan();
+  }).observe(document.body,{subtree:true,attributes:true,attributeOldValue:true,attributeFilter:['href','data-target-url']});
   mediaTheme.addEventListener('change',applyPreferences);
   document.addEventListener('pointerdown',applyAudioBoost,{passive:true});document.addEventListener('keydown',applyAudioBoost);document.addEventListener('loadedmetadata',applyAudioBoost,true);window.addEventListener('pagehide',stopSoundBalance);window.addEventListener('pageshow',applyAudioBoost);
   const controls=document.createElement('div');controls.className='bs-pip-controls';controls.innerHTML='<button type="button" aria-label="返回客户端" title="返回客户端"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M3 3l7 7M14 3h7v18H3v-7"/></svg></button><button class="bs-pip-play" type="button" data-paused="true" aria-label="播放" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pip-play-glyph" d="M8 5l11 7-11 7z"/><g class="pip-pause-glyph"><path d="M7 5v14M17 5v14"/></g></svg></button>';
