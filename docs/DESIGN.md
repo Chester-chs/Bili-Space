@@ -401,6 +401,7 @@
 - **评论定位高亮**：B 站用 `--brand_blue_thin`，深色主题里改成半透明蓝。
 - **右栏的评论标签**：B 站的 `.right-container` 是 `pointer-events:none`，插进去的标签和评论面板要自己打开。
 - **网页全屏 = 只留顶栏和视频**（作者定的）：其他全部隐藏，视频从顶栏下沿铺到窗口底，顶栏不能压住视频，控制栏也不能掉到窗口外。锁 16:9 的样式要排除 `data-screen=web`，否则高度按整块屏幕算，底下的控制栏会被任务栏挡住。真全屏才收起顶栏。
+- **直播间的网页全屏**：页面给 `body` 加 `player-full-win`，把 `#fullscreen-container`（播放器连礼物栏）和 `#aside-area-vm`（聊天栏）钉成 `fixed; top:0; height:100vh`，不经过 `.bpx-player-container`。`watchWebFullscreen` 把它也算网页全屏（外壳收视频坞、淡出悬浮按钮），样式让这两块从顶栏下沿铺到窗口底；顶栏沉浸收起时（`data-bs-immersive`）不让。看大图的沉浸判断要排除 `#fullscreen-container`，和视频播放器一样，不然收起聊天栏后播放器会被当成大图，顶栏收起、播放器跳上去。
 - **Mac**：顶栏和页面在同一个文档里，没有外壳来通知全屏，由 `watchWebFullscreen` 在真全屏时自己收起顶栏；WKWebView 打开 `elementFullscreenEnabled`，全屏才是网页播放器（有弹幕）。播放页的「首页」按钮让开系统的红黄绿按钮。
 
 ## 5.38 0.99.0：起播、过滤、宽屏

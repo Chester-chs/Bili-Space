@@ -427,6 +427,8 @@ function scheduleVideoAlign(){
 }
 // While a navigation is being previewed, the header is laid out for the destination instead of the current page.
 let routePreview=null;
+// 直播间（live.bilibili.com/房间号，也包括 blanc/h5 的房间页）
+const isLiveRoom=()=>location.hostname==='live.bilibili.com'&&/^\/(?:blanc\/|h5\/)?\d+/.test(location.pathname);
 function pageKind(at=routePreview||chromeLocation||location){
   const path=at.pathname.replace(/^\/(?:zh-Hans|zh-Hant|en)(?=\/|$)/,'')||'/';
   if(at.hostname==='space.bilibili.com')return 'space';
@@ -2336,6 +2338,8 @@ html[data-bs-page=toy] .toy-shell-sidebar{top:var(--bs-header-height,68px)!impor
 html[data-bs-page=video][data-bs-webfull=true]:not([data-bs-pip=true]):not([data-bs-full=true]){overflow:hidden!important}
 html[data-bs-page=video][data-bs-webfull=true]:not([data-bs-pip=true]):not([data-bs-full=true]) .bpx-player-container:is([data-screen=web],[data-screen=webscreen]){position:fixed!important;inset:var(--bs-header-height,68px) 0 0 0!important;width:100%!important;max-width:none!important;height:calc(100vh - var(--bs-header-height,68px))!important;max-height:none!important;margin:0!important;transform:none!important;z-index:2147483000!important;background:#000}
 html[data-bs-page=video][data-bs-webfull=true]:not([data-bs-pip=true]):not([data-bs-full=true]) :is(#bili-space-video-bar,.fixed-sidenav-storage,.float-nav-exp,.palette-button-wrap,.bili-header){visibility:hidden!important}
+/* 直播间网页全屏：页面把播放器（#fullscreen-container）和聊天栏钉在窗口最上面，顶栏会盖住播放器顶部和聊天栏的榜单；和视频页一样，让它们从顶栏下沿铺到窗口底。顶栏被收起（沉浸）时页面不用让。 */
+html[data-bs-webfull=true]:not([data-bs-full=true]):not([data-bs-immersive=true]) body.player-full-win :is(#fullscreen-container,#aside-area-vm){top:var(--bs-header-height,68px)!important;height:calc(100vh - var(--bs-header-height,68px))!important}
 /* 宽屏：标题一行在上，视频横跨两栏、整体居中，底边贴着窗口底；右栏的列表让到播放器下面（尺寸由 syncWideLayout 量出来）。 */
 html[data-bs-page=video][data-bs-wide=true]:not([data-bs-pip=true]):not([data-bs-full=true]) :is(.video-container-v1,.video-container-v2){max-width:var(--bs-wide-row)!important}
 html[data-bs-page=video][data-bs-wide=true]:not([data-bs-pip=true]):not([data-bs-full=true]) :is(#playerWrap,#bilibili-player,.bpx-docker:not(.bpx-docker-minor),.bpx-player-container[data-screen=wide]){height:var(--bs-wide-h)!important;min-height:0!important;max-height:none!important;aspect-ratio:auto!important}
@@ -5168,7 +5172,7 @@ function applyUiScale(){const html=document.documentElement;if(!html)return;cons
 let uiScaleFrame;window.addEventListener('resize',()=>{clearTimeout(uiScaleFrame);uiScaleFrame=setTimeout(applyUiScale,150);});
 /* Video pages tell the native host their title and cover so the video dock can label them. */
 let tabInfoSent='',tabInfoTimer;
-function reportTabInfo(){clearTimeout(tabInfoTimer);tabInfoTimer=setTimeout(()=>{const liveRoom=location.hostname==='live.bilibili.com'&&/^\/(?:blanc\/|h5\/)?\d+/.test(location.pathname);if(typeof RUNTIME==='undefined'||(pageKind()!=='video'&&!liveRoom))return;
+function reportTabInfo(){clearTimeout(tabInfoTimer);tabInfoTimer=setTimeout(()=>{const liveRoom=isLiveRoom();if(typeof RUNTIME==='undefined'||(pageKind()!=='video'&&!liveRoom))return;
   const heading=document.querySelector('h1.video-title,.video-title,.media-title,h1')?.textContent?.trim();
   const title=(heading||document.title.replace(/_哔哩哔哩_bilibili$|_bilibili$/,'')).trim().slice(0,200);
   const liveCover=liveRoom?(window.__NEPTUNE_IS_MY_WAIFU__?.roomInfoRes?.data?.room_info?.cover||document.querySelector('.room-cover img,.live-room-cover img')?.src||''):'';
@@ -5255,7 +5259,7 @@ function installFullscreenTopBar(){if(CHROME_VIEW)return;let bar=null,hideTimer=
 function installImmersive(){if(!CONTENT_VIEW)return;let on=false,timer=0;
   const deep=(x,y)=>{let root=document,e=null;for(let i=0;i<8;i++){const n=root.elementFromPoint(x,y);if(!n||n===e)break;e=n;if(n.shadowRoot)root=n.shadowRoot;else break;}return e;};
   const viewer=()=>{let e=deep(innerWidth/2,innerHeight/2);for(let i=0;e&&i<40;i++){if(e.nodeType===1){const cs=getComputedStyle(e);if(cs.position==='fixed'){const r=e.getBoundingClientRect();
-        if(r.width>=innerWidth*.95&&r.height>=innerHeight*.95&&cs.visibility!=='hidden'&&Number(cs.opacity)>0&&!e.closest?.('.bpx-player-container,#bs-swipe')&&(e.querySelector?.('img,canvas')||e.shadowRoot?.querySelector('img,canvas')))return true;}}
+        if(r.width>=innerWidth*.95&&r.height>=innerHeight*.95&&cs.visibility!=='hidden'&&Number(cs.opacity)>0&&!e.closest?.('.bpx-player-container,#fullscreen-container,#bs-swipe')&&(e.querySelector?.('img,canvas')||e.shadowRoot?.querySelector('img,canvas')))return true;}}
       e=e.parentNode||e.host;if(e===document)break;}return false;};
   // B 站的笔记大图没有关闭按钮，只能点空白处；补一个
   let closer=null;const showCloser=v=>{if(v&&!closer){closer=document.createElement('button');closer.type='button';closer.id='bs-viewer-close';closer.setAttribute('aria-label','关闭图片');
@@ -5266,18 +5270,21 @@ function installImmersive(){if(!CONTENT_VIEW)return;let on=false,timer=0;
         setTimeout(()=>{if(viewer()){const blank=deep(24,innerHeight/2);blank?.click();}setTimeout(check,120);},250);};
       document.documentElement.append(closer);}
     else if(!v&&closer){closer.remove();closer=null;}};
-  const check=()=>{const v=viewer();if(v!==on){on=v;native('immersive',{on});showCloser(on);}if(on){clearTimeout(timer);timer=setTimeout(check,500);}};
+  const check=()=>{const v=viewer();if(v!==on){on=v;native('immersive',{on});setData(document.documentElement,'bsImmersive',String(on));showCloser(on);}if(on){clearTimeout(timer);timer=setTimeout(check,500);}};
   const soon=()=>{setTimeout(check,350);setTimeout(check,900);};
   document.addEventListener('click',soon,true);document.addEventListener('keydown',e=>{if(e.key==='Escape')soon();},true);
-  const leave=()=>{if(on){on=false;native('immersive',{on:false});}};document.addEventListener('visibilitychange',()=>{if(document.hidden)leave();});addEventListener('pagehide',leave);if(window.__bsImmersiveLeft!==true){window.__bsImmersiveLeft=true;native('immersive',{on:false});}}
+  const leave=()=>{if(on){on=false;native('immersive',{on:false});setData(document.documentElement,'bsImmersive','false');}};document.addEventListener('visibilitychange',()=>{if(document.hidden)leave();});addEventListener('pagehide',leave);if(window.__bsImmersiveLeft!==true){window.__bsImmersiveLeft=true;native('immersive',{on:false});}}
 function setImmersive(v){if(!CHROME_VIEW||!shadow)return;immersive=!!v;shadow.host.toggleAttribute('data-immersive',immersive);reportChromeLayout();}
 // Windows 的顶栏是单独一层，由外壳收起来；Mac、Linux、安卓的顶栏就在页面里，没有外壳来通知，自己跟着播放器收。
 function watchWebFullscreen(){if(CHROME_VIEW)return;let was=false,expandedPlayer=null;
   const player='.bpx-player-container';
   const expanded=player+':is([data-screen=web],[data-screen=webscreen],[data-screen=full])';
+  // 直播间的网页全屏不经过 .bpx-player-container：页面给 body 加 player-full-win，把播放器和聊天栏钉到窗口最上面。
+  const liveRoom=isLiveRoom();
+  const liveFull=()=>liveRoom&&!!document.body?.classList.contains('player-full-win');
   const check=()=>{
     expandedPlayer=document.querySelector(expanded);
-    const on=!!(document.fullscreenElement||expandedPlayer);syncWideLayout();
+    const on=!!(document.fullscreenElement||expandedPlayer||liveFull());syncWideLayout();
     if(!CHROME_HOST&&shadow){
       const full=!!document.fullscreenElement||expandedPlayer?.dataset.screen==='full';
       if(full!==fullActive)window.BiliSpace?.setFullscreen?.(full);
@@ -5291,6 +5298,8 @@ function watchWebFullscreen(){if(CHROME_VIEW)return;let was=false,expandedPlayer
     if(expandedPlayer&&!expandedPlayer.isConnected||records.some(record=>record.type==='attributes'?record.target.matches(player):
       Array.prototype.some.call(record.addedNodes,hasExpanded)))check();
   }).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['data-screen']});
+  // 直播间只盯 body 的 class，不在整棵树上多收一个属性。boot() 在 DOMContentLoaded 之后才调这里，body 已经在了。
+  if(liveRoom&&document.body)new MutationObserver(check).observe(document.body,{attributes:true,attributeFilter:['class']});
   document.addEventListener('fullscreenchange',check);
   addEventListener('pageshow',e=>{if(e.persisted)was=null;check();});
   check();
