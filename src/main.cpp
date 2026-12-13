@@ -1533,6 +1533,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
     loadSettings();
     if(testing&&std::wstring(command).find(L"--no-btr")!=std::wstring::npos)config["btr"]=false;
     log("startup: settings loaded");
+    comp::prepareRenderingDevice(); // 全屏过渡用的 Direct3D 设备先在后台建着（composition56.hpp），不挡首页视图
     markCrashMilestone("start proxy");
     proxyEnabled=config.value("proxy",false);
     if(!proxyEnabled&&fs::exists(dataPath/L"proxy-enabled")){proxyEnabled=true;config["proxy"]=true;}
@@ -1590,7 +1591,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
         if(SUCCEEDED(env->get_BrowserVersionString(&browserVersion))&&browserVersion)log("WebView2 runtime: "+utf8(browserVersion));
         CoTaskMemFree(browserVersion);
         authEnvironment50=env;authEnvironment50->AddRef();
-        // 有本地导航时顶栏层和首页同时建，顶栏能早点接手；没有时照旧等首页建好再建顶栏
+        // 有本地导航时顶栏层在首页视图建好、脚本注册完之后建（见下面的 injected），本地画的顶栏这期间照样能点；没有时照旧首页视图一建好就建
         const bool headerFirst=homeStart::showing;
         auto h=callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,HRESULT,ICoreWebView2Controller*>([resumeUrl,env,headerFirst](HRESULT hr,ICoreWebView2Controller* c){
             if(SUCCEEDED(hr)&&c)log("startup: home view created");if(FAILED(hr)||!c){if(!retryStartup("controller creation failed",hr))startupFailed(hr);DestroyWindow(windowHandle);return S_OK;}
@@ -1598,7 +1599,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
             controller=c;controller->AddRef();setSurface(config.value("theme",std::string("dark"))!="light");controller->get_CoreWebView2(&webview);fit();applyZoom();PostMessageW(windowHandle,restoreWebFocusMessage,0,0);
             homeTab=new Tab;homeTab->controller=controller;homeTab->view=webview;homeTab->used=++tabClock;tabs.push_back(homeTab);activeTab=homeTab;
             wireView(controller,webview,env,true);if(!headerFirst)chromeHost::create(env);EventRegistrationToken token;
-            auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([resumeUrl](HRESULT hr,LPCWSTR id){if(testing)log("startup: injection registered");if(SUCCEEDED(hr)){injectionId=id;if(!testing)account50::restoreIfSignedOut();SetTimer(windowHandle,7790,10*60*1000,nullptr);if(loadRequiredUpdate()){homeStart::dismiss();markCrashMilestone("show required update");showRequiredUpdate();return S_OK;}std::wstring target=testing?L"https://bili-space.local/fixture.html":L"https://www.bilibili.com/";if(!testing&&trusted(resumeUrl))target=resumeUrl;markCrashMilestone("home navigation requested");log("initial navigate: "+utf8(target));scheduleSpare(3000);if(homeStart::showing||!homeStart::queued.empty()){
+            auto injected=callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,HRESULT,LPCWSTR>([resumeUrl,env,headerFirst](HRESULT hr,LPCWSTR id){if(testing)log("startup: injection registered");if(SUCCEEDED(hr)){injectionId=id;
+                // 有本地导航时顶栏层等首页视图建好、脚本注册完再建：两个视图一起建，首页视图要多等约 0.1 秒（实测 0.20 对 0.08 秒），
+                // 而顶栏那一条这期间由本地绘制占着，晚一点建看不出来。没有本地导航时照旧在首页视图建好时建（上面）。
+                if(headerFirst)chromeHost::create(env);if(!testing)account50::restoreIfSignedOut();SetTimer(windowHandle,7790,10*60*1000,nullptr);if(loadRequiredUpdate()){homeStart::dismiss();markCrashMilestone("show required update");showRequiredUpdate();return S_OK;}std::wstring target=testing?L"https://bili-space.local/fixture.html":L"https://www.bilibili.com/";if(!testing&&trusted(resumeUrl))target=resumeUrl;markCrashMilestone("home navigation requested");log("initial navigate: "+utf8(target));scheduleSpare(3000);if(homeStart::showing||!homeStart::queued.empty()){
                 // 本地导航还在（或用户已经在上面点了去处）：直接打开首页或点中的地址，不再经过启动页
                 homeStart::requested=true;
                 if(!homeStart::queued.empty())target=homeStart::queued;
@@ -1606,7 +1610,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
             }else if(testing&&!lifecyclePreview)webview->Navigate(target.c_str());else{startupTarget=target;auto splash=read(root/L"assets/startup.html");if(config.value("theme",std::string("dark"))!="system")splash+=config.value("theme",std::string("dark"))=="light"?"<style>body{background:#fafafa}p{color:#202024}</style>":"<style>body{background:#161618}p{color:#eeeef0}</style>";webview->NavigateToString(wide(splash).c_str());SetTimer(windowHandle,73,2500,nullptr);}if(!testing)AddClipboardFormatListener(windowHandle);}else{log("initial injection failed");DestroyWindow(windowHandle);}return S_OK;});
             markCrashMilestone("register home injection");
             {const auto built=script();if(testing)log("startup: injection built ("+std::to_string(built.size()/1024)+" KB)");webview->AddScriptToExecuteOnDocumentCreated(wide(built).c_str(),injected);}injected->Release();return S_OK;
-        });comp::createController(env,h);h->Release();homeStart::hold();if(headerFirst)chromeHost::create(env);return S_OK;
+        });comp::createController(env,h);h->Release();homeStart::hold();return S_OK;
     });
     std::wstring fixedBrowser;
 #ifdef BILI_LEGACY_WIN7

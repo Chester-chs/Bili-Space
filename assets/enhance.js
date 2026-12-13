@@ -1636,29 +1636,38 @@ async function refreshAccount(force=false){
   }finally{clearTimeout(timeout);if(accountRequest===request)accountRequest=null;}
 }
 
+// 只由设置决定、又影响页面几何的根元素标记：首页 feed 的宽度和边距、卡片规则、频道条、横幅、广告和过滤的 CSS 都挂在
+// data-bs-page=home 和这些标记上。文档一出现就设好（prepareShell），直出的首屏按最终布局只排一次；以前要等 DOMContentLoaded 的
+// applyPreferences 才设，首页先按 B 站原版排、再按客户端的设置整体重排（实测 feed 1745→1649 像素），本地导航也要等这次重排后才能交接。
+function applyPageFlags(){
+  const html=document.documentElement;if(!html)return {dark:false,toy:false};
+  const dark=PREFS.theme==='dark'||(PREFS.theme==='system'&&mediaTheme.matches),toy=PAGE_VIEW&&pageKind(location)==='toy';
+  html.dataset.bsTheme=toy?'site':dark?'dark':'light';html.dataset.bsFrost=String(!!PREFS.experimentalFrost);
+  html.classList.toggle('night-mode',dark&&!toy);html.classList.toggle('bili_dark',dark&&!toy);
+  html.dataset.bsFont=String(PREFS.font&&!toy);html.dataset.bsChannels=String(PREFS.showChannels);
+  {const m=['64','32','16','8'].includes(String(PREFS.feedMargin))?String(PREFS.feedMargin):'auto';html.dataset.bsFeedMargin=m;if(m!=='auto')html.style.setProperty('--bs-feed-margin',m+'px');else html.style.removeProperty('--bs-feed-margin');}
+  html.dataset.bsBlacklist=String(PREFS.blacklistButtons!==false);html.dataset.bsVer=String(APP_META?.version||'');html.dataset.bsDynCards=String(PREFS.dynamicCards!==false);html.dataset.bsSwipeBorderless=String(PREFS.swipeBorderless!==false);
+  html.dataset.bsHomeBanner=String(!!PREFS.homeBanner);html.dataset.bsHideLive=String(!!PREFS.feedHideLive);html.dataset.bsHideBangumi=String(!!PREFS.feedHideBangumi);html.dataset.bsHideCourse=String(!!PREFS.feedHideCourse);html.dataset.bsHideManga=String(!!PREFS.feedHideManga);
+  html.dataset.bsAds=String(PREFS.hideAds);html.dataset.bsWatched=String(PREFS.watchedBadge!==false);
+  html.dataset.bsFixedFeed=String(Number.isInteger(PREFS.feedFixedColumns)&&PREFS.feedFixedColumns>=2&&PREFS.feedFixedColumns<=8);
+  html.dataset.bsAlways=String(PREFS.progressAlways);html.dataset.bsThumb=String(PREFS.progressThumb);
+  html.style.setProperty('--bs-accent',PREFS.accent);
+  const kind=pageKind();html.dataset.bsPage=kind;if(CONTENT_VIEW)html.dataset.bsHosted='true';
+  return {dark,toy};
+}
 function applyPreferences() {root?.style.setProperty('--bs-settings-zoom',String(Math.min(160,Math.max(80,Number(PREFS.settingsZoom)||100))/100));
-  const html=document.documentElement;
-  const dark=PREFS.theme==='dark'||(PREFS.theme==='system'&&mediaTheme.matches);
+  const html=document.documentElement;if(!html)return;
   // Toy 是 UP 主自己做的小作品，配色、字体都是作品的一部分：只给顶栏让出位置，其余一概不改
-  const toy=PAGE_VIEW&&pageKind(location)==='toy';
-  html.dataset.bsTheme=toy?'site':dark?'dark':'light';html.dataset.bsFrost=String(!!PREFS.experimentalFrost);html.dataset.bsBannerUnderlap='false';
+  const {dark,toy}=applyPageFlags();html.dataset.bsBannerUnderlap='false';
   // The header view only draws the header; its page must stay see-through in either theme or it hides the page below.
   if(CHROME_VIEW){html.style.setProperty('background-color','transparent','important');if(!$('#bs-chrome-clear'))document.head?.append(Object.assign(document.createElement('style'),{id:'bs-chrome-clear',textContent:'html:root:root,html:root:root body{background:transparent!important}'}));}else if(toy)html.style.removeProperty('background-color');else html.style.setProperty('background-color',dark?'#161618':'#fafafa','important');const early=$('#bs-navigation-surface');if(early)early.textContent=toy?'':`html,body${location.hostname==='space.bilibili.com'?'':',#app'}{background-color:${dark?'#161618':'#fafafa'}!important}`;native('surface',{dark});applyAudioBoost();watchVideoLoading();
-  html.classList.toggle('night-mode',dark&&!toy);
-  html.classList.toggle('bili_dark',dark&&!toy);
-  html.dataset.bsFont=String(PREFS.font&&!toy);
-  html.dataset.bsChannels=String(PREFS.showChannels);if(!PREFS.showChannels)setFloatingChannels($('.header-channel-fixed[data-bs-expanded=true]'),false);{const m=['64','32','16','8'].includes(String(PREFS.feedMargin))?String(PREFS.feedMargin):'auto';html.dataset.bsFeedMargin=m;if(m!=='auto')html.style.setProperty('--bs-feed-margin',m+'px');else html.style.removeProperty('--bs-feed-margin');}html.dataset.bsBlacklist=String(PREFS.blacklistButtons!==false);if(shadow)shadow.host.dataset.cornerHide=String(PREFS.cornerAutoHide!==false);
-  html.dataset.bsVer=String(APP_META?.version||'');html.dataset.bsDynCards=String(PREFS.dynamicCards!==false);html.dataset.bsSwipeBorderless=String(PREFS.swipeBorderless!==false);if(CHROME_VIEW&&swipeOn)swipeTuck(PREFS.swipeBorderless!==false);html.dataset.bsHomeBanner=String(!!PREFS.homeBanner);html.dataset.bsHideLive=String(!!PREFS.feedHideLive);html.dataset.bsHideBangumi=String(!!PREFS.feedHideBangumi);html.dataset.bsHideCourse=String(!!PREFS.feedHideCourse);html.dataset.bsHideManga=String(!!PREFS.feedHideManga);
-  html.dataset.bsAds=String(PREFS.hideAds);
-  html.dataset.bsWatched=String(PREFS.watchedBadge!==false);applyFeedFilter();applyWallpaper();
-  html.dataset.bsFixedFeed=String(Number.isInteger(PREFS.feedFixedColumns)&&PREFS.feedFixedColumns>=2&&PREFS.feedFixedColumns<=8);
+  if(!PREFS.showChannels)setFloatingChannels($('.header-channel-fixed[data-bs-expanded=true]'),false);if(shadow)shadow.host.dataset.cornerHide=String(PREFS.cornerAutoHide!==false);
+  if(CHROME_VIEW&&swipeOn)swipeTuck(PREFS.swipeBorderless!==false);
+  applyFeedFilter();applyWallpaper();
   syncRoute();
   if(PAGE_VIEW&&pageKind()==='video'&&(PREFS.fixedPlaybackSpeed||fixedPlaybackVideo))syncVideoPlaybackRate();
   if(swipe)swipeApplyPreferences();else syncAccessibleCc();
-  html.dataset.bsAlways=String(PREFS.progressAlways);
-  html.dataset.bsThumb=String(PREFS.progressThumb);
   html.style.removeProperty('--bs-feed-columns');applyUiScale();
-  html.style.setProperty('--bs-accent',PREFS.accent);
   const tint=/^#[0-9a-f]{6}$/i.test(PREFS.accent)?PREFS.accent:'#fb7299',base=dark?35:255,rgb=[1,3,5].map(i=>Math.round(base*.91+parseInt(tint.slice(i,i+2),16)*.09)),glass='rgba('+rgb.join(',')+','+(dark?.56:.68)+')';html.style.setProperty('--bs-glass',glass);root?.style.setProperty('--frost-tint',glass);root?.style.setProperty('--frost-control','rgba('+rgb.join(',')+','+(dark?.3:.45)+')');
   html.style.setProperty('--bs-progress',PREFS.progressColor);
   html.style.setProperty('--bs-progress-height',`${PREFS.progressHeight}px`);
@@ -5345,7 +5354,7 @@ function reportChromeLayout(){
 const HOME_LAYOUT_PREFS=['theme','accent','font','language','zoom','autoZoom','autoZoomTarget','showChannels','homeBanner','categorySelection','categoryPreset','feedMargin','feedColumns','feedFixedColumns','searchWidth','trafficLights','logoAutoHide','showClock','experimentalFrost','hideAds','slimPages','wallpaper','wallpaperDim','pluginsDisabled','headerHome','headerSwipe','headerDynamic','headerHistory','headerBrand','headerSearch','headerFavorites','headerWatchlater','headerMessages','headerUpload','headerAccount','headerBack'];
 const HOME_LAYOUT_FONTS=['BiliDouyin','Microsoft YaHei UI','Microsoft YaHei','Segoe UI'];
 const HOME_LAYOUT_CHANNELS='.channel-items__left a,.channel-link,.bili-header__channel a,.channel-container a,.header-channel a';
-var homeLayoutBorn=performance.now(),homeLayoutSent='',homeLayoutTimer=0,homeLayoutRetries=0,homeLayoutCanvas=null,homeLayoutTopWait=false;
+var homeLayoutBorn=performance.now(),homeLayoutSent='',homeLayoutTimer=0,homeLayoutRetries=0,homeLayoutCanvas=null,homeLayoutTopWait=false,homeLayoutFontWait=false;
 function homeLayoutEnabled(){return CHROME_HOST&&NATIVE_PLATFORM==='windows'&&!(typeof RUNTIME!=='undefined'&&RUNTIME.legacyWin7)&&deviceKind()==='desktop';}
 function scheduleHomeLayout(delay,retry=false){
   if(!homeLayoutEnabled())return;if(!retry)homeLayoutRetries=0;clearTimeout(homeLayoutTimer);
@@ -5356,7 +5365,7 @@ function sendHomeLayout(){
   try{layout=CHROME_VIEW?measureHomeHeader():measureHomeChannels();}catch{layout=null;}
   if(!layout)return;
   // 正在动画、鼠标停在上面或字体还在加载：过一会儿再量
-  if(layout.retry){if(++homeLayoutRetries<=15)scheduleHomeLayout(400,true);return;}
+  if(layout.retry){const starting=performance.now()-homeLayoutBorn<6000;if(starting||++homeLayoutRetries<=15)scheduleHomeLayout(starting?120:400,true);return;}
   const key=JSON.stringify([layout,HOME_LAYOUT_PREFS.map(k=>PREFS[k])]);if(key===homeLayoutSent)return;
   homeLayoutSent=key;native('home-layout',layout);
 }
@@ -5374,6 +5383,26 @@ function homeLayoutChain(el,read){let n=el;for(let i=0;n&&n.nodeType===1&&i<64;i
 // 顶栏用 CSS zoom 跟着界面缩放：计算样式里的字号、圆角是缩放前的，要乘上一路累积的 zoom
 function homeLayoutZoom(el){if(typeof el.currentCSSZoom==='number'&&el.currentCSSZoom>0)return el.currentCSSZoom;let z=1;homeLayoutChain(el,look=>{const v=parseFloat(look.zoom);if(v>0)z*=v;});return z;}
 function homeLayoutOpacity(el){let o=1;homeLayoutChain(el,look=>{const v=parseFloat(look.opacity);if(Number.isFinite(v))o*=v;});return o;}
+// 只等这段文字自己正在等的字体：B 站首页把 HarmonyOS 字体切成几十片一直加载（实测 3 秒多才全到齐），而频道按钮用的是系统字体。以前看整个
+// document.fonts 的状态，频道布局要在 DOMContentLoaded 之后再等约 0.27 秒才发出去，交接也跟着晚。不能用 document.fonts.check()：字体列表里
+// B 站声明了却用不到的网页字体永远是 unloaded，check 永远是 false。这里只看「正在加载、字体族在这段文字的列表里、unicode-range 盖到这段文字」
+// 的字体：浏览器画这段文字真要用的字体才会在加载；用回退字体量出来的宽度不对，所以它在加载时仍然要等。
+let homeLayoutLoadingFaces=null;
+function homeLayoutFontFamilies(list){return String(list||'').split(',').map(f=>f.trim().replace(/^["']|["']$/g,'').toLowerCase()).filter(Boolean);}
+function homeLayoutRangeCovers(range,text){
+  if(!range||/^u\+0-10ffff$/i.test(range.trim()))return true;
+  const spans=[];for(const part of range.split(',')){const m=part.trim().match(/^u\+([0-9a-f?]+)(?:-([0-9a-f]+))?$/i);if(!m)return true;
+    if(m[1].includes('?')){spans.push([parseInt(m[1].replace(/\?/g,'0'),16),parseInt(m[1].replace(/\?/g,'f'),16)]);}else spans.push([parseInt(m[1],16),parseInt(m[2]||m[1],16)]);}
+  for(const ch of text){const c=ch.codePointAt(0);if(spans.some(([a,b])=>c>=a&&c<=b))return true;}
+  return false;
+}
+function homeLayoutFontReady(look,text){
+  if(!document.fonts||typeof document.fonts[Symbol.iterator]!=='function')return true;
+  if(!homeLayoutLoadingFaces){homeLayoutLoadingFaces=[];try{for(const face of document.fonts)if(face.status==='loading')homeLayoutLoadingFaces.push(face);}catch{}}
+  if(!homeLayoutLoadingFaces.length)return true;
+  const families=homeLayoutFontFamilies(look.fontFamily);
+  return !homeLayoutLoadingFaces.some(face=>families.includes(String(face.family||'').replace(/^["']|["']$/g,'').toLowerCase())&&homeLayoutRangeCovers(face.unicodeRange,text||' '));
+}
 function homeLayoutShown(el){
   if(!el?.isConnected||el.closest?.('[hidden]'))return false;
   if(el.checkVisibility&&!el.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
@@ -5412,6 +5441,7 @@ function homeLayoutTextNode(node,dpr,item){
   if(!homeLayoutInside(r))return null;
   const size=(parseFloat(look.fontSize)||0)*homeLayoutZoom(host);if(!(size>=8&&size<=40))return null;
   const color=homeLayoutColor(look.color,homeLayoutOpacity(host));if(!color)return null;
+  if(!homeLayoutFontReady(look,label))homeLayoutFontWait=true; // 只为真要记的文字等字体
   const ascent=homeLayoutMetrics(look,size)?.ascent??r.height*.8;
   Object.assign(item,{t:label,tx:Math.max(0,Math.round(r.left*dpr)),ty:Math.max(0,Math.round((r.top+ascent)*dpr)),c:color,fs:Math.round(size*100)/100,fw:Math.min(1000,Math.max(100,Math.round(Number(look.fontWeight)||400))),ff:homeLayoutFamily(look.fontFamily)});
   return r;
@@ -5467,6 +5497,7 @@ function homeLayoutPlaceholder(input,dpr){
   const box={left,top,right:r.right-px('borderRightWidth')-px('paddingRight'),bottom:r.bottom-px('borderBottomWidth')-px('paddingBottom')};box.width=box.right-box.left;box.height=box.bottom-box.top;
   const metrics=homeLayoutMetrics(hint.fontFamily?hint:look,size)||{ascent:size*.92,descent:size*.24},baseline=top+(box.height-(metrics.ascent+metrics.descent))/2+metrics.ascent;
   if(!homeLayoutInside(box)||baseline<=top||baseline>box.bottom)return null;
+  if(!homeLayoutFontReady(hint.fontFamily?hint:look,label))homeLayoutFontWait=true;
   return {k:'text',...homeLayoutRect(box,dpr),t:label,tx:Math.round(left*dpr),ty:Math.round(baseline*dpr),c:color,fs:Math.round(size*100)/100,fw:Math.min(1000,Math.max(100,Math.round(Number(hint.fontWeight||look.fontWeight)||400))),ff:homeLayoutFamily(hint.fontFamily||look.fontFamily)};
 }
 function homeLayoutBase(part){
@@ -5481,8 +5512,8 @@ function measureHomeHeader(){
   if(swipeTucked||immersive||webFullscreen||pageScrolled||chromeModalOpen()||foreignCaptchaVisible()||document.querySelector('dialog[open]')||$('.back',shadow)?.getAttribute('aria-expanded')==='true')return null;
   const chrome=$('#chrome',shadow);if(!chrome||!homeLayoutShown(chrome))return null;
   const bar=chrome.getBoundingClientRect();if(!homeLayoutInside(bar)||bar.top>1)return null;
-  if(document.fonts?.status==='loading'||homeLayoutBusy(chrome))return {retry:true};
-  const layout=homeLayoutBase('header'),dpr=layout.dpr,items=layout.items;
+  if(homeLayoutBusy(chrome))return {retry:true};
+  const layout=homeLayoutBase('header'),dpr=layout.dpr,items=layout.items;homeLayoutFontWait=false;homeLayoutLoadingFaces=null;
   const head=homeLayoutBox(chrome,bar,{k:'box',...homeLayoutRect(bar,dpr)});if(head.bg||head.bc)items.push(head);
   const brand=$('.brand-label',shadow);
   if(brand&&homeLayoutShown(brand)){const walker=document.createTreeWalker(brand,NodeFilter.SHOW_TEXT);for(let node=walker.nextNode();node;node=walker.nextNode()){const piece={k:'text'},box=homeLayoutTextNode(node,dpr,piece);if(box)items.push({...piece,...homeLayoutRect(box,dpr)});}}
@@ -5509,6 +5540,7 @@ function measureHomeHeader(){
     }
     items.push(item);
   }
+  if(homeLayoutFontWait)return {retry:true};
   if(items.length>48)items.length=48;
   return items.some(i=>i.k==='link'&&i.href)?layout:null;
 }
@@ -5521,8 +5553,8 @@ function measureHomeChannels(){
   const page=homeLayoutColor(getComputedStyle(document.body).backgroundColor)||homeLayoutColor(getComputedStyle(document.documentElement).backgroundColor);
   if(!page||!page.endsWith(',1)'))return null;
   const links=[...document.querySelectorAll(HOME_LAYOUT_CHANNELS)];
-  if((!links.length&&PREFS.showChannels&&performance.now()-homeLayoutBorn<6000)||document.fonts?.status==='loading')return {retry:true};
-  const layout=homeLayoutBase('channels'),dpr=layout.dpr,items=layout.items;layout.page=page;
+  if(!links.length&&PREFS.showChannels&&performance.now()-homeLayoutBorn<6000)return {retry:true};
+  const layout=homeLayoutBase('channels'),dpr=layout.dpr,items=layout.items;layout.page=page;homeLayoutFontWait=false;homeLayoutLoadingFaces=null;
   for(const a of links){
     if(items.length>46)break;
     if(!homeLayoutShown(a))continue;const r=a.getBoundingClientRect();if(!homeLayoutInside(r)||r.top>=300)continue;
@@ -5532,15 +5564,17 @@ function measureHomeChannels(){
     // 大图标频道（动态、热门）图标的彩色圆底
     let n=0;for(const d of a.querySelectorAll('*')){if(++n>24)break;if(d.closest('svg')||!homeLayoutColor(getComputedStyle(d).backgroundColor)||!homeLayoutShown(d))continue;const dr=d.getBoundingClientRect();if(dr.width<12||dr.height<12||!homeLayoutInside(dr))continue;items.push(homeLayoutBox(d,dr,{k:'box',...homeLayoutRect(dr,dpr)}));break;}
   }
+  if(homeLayoutFontWait)return {retry:true};
   if(items.length>48)items.length=48;
   return layout;
 }
 function homeLayoutWaitTop(){if(homeLayoutTopWait)return;homeLayoutTopWait=true;const back=()=>{if(scrollY>2)return;removeEventListener('scroll',back);homeLayoutTopWait=false;scheduleHomeLayout();};addEventListener('scroll',back,{passive:true});}
 function installHomeLayoutRecorder(){
   if(!CONTENT_VIEW||!homeLayoutEnabled())return;
-  requestAnimationFrame(()=>scheduleHomeLayout(0));for(const ms of [500,1500,3500])setTimeout(()=>scheduleHomeLayout(0),ms);
+  // 装上就量一次（boot 在 DOMContentLoaded 里，页面已经排好）：首页的布局就绪得越早，本地导航交接得越早
+  sendHomeLayout();requestAnimationFrame(()=>scheduleHomeLayout(0));for(const ms of [500,1500,3500])setTimeout(()=>scheduleHomeLayout(0),ms);
   addEventListener('load',()=>scheduleHomeLayout(),{once:true});addEventListener('resize',()=>scheduleHomeLayout(500));
-  document.fonts?.addEventListener?.('loadingdone',()=>scheduleHomeLayout());
+  document.fonts?.addEventListener?.('loadingdone',()=>scheduleHomeLayout(performance.now()-homeLayoutBorn<6000?40:undefined));
   const watch=()=>{const bar=document.querySelector('.bili-header__channel,.channel-container');if(!bar)return false;new MutationObserver(()=>scheduleHomeLayout()).observe(bar,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','href','hidden']});return true;};
   if(!watch())addEventListener('load',watch,{once:true});
 }
@@ -5585,7 +5619,7 @@ let resumeMedia=[];
 function tabShown(){if(swipe){swipe.tabAway=false;swipeAway();}reportTabInfo();refreshMessageUnread?.(true);const media=[...resumeMedia,...(window.__bsEarlyPaused||[])].filter(m=>m.isConnected);resumeMedia=[];window.__bsEarlyPaused=[];for(const m of new Set(media))m.play?.().catch(()=>{});}
 function tabHidden(){closeCommentImageMenu?.();if(swipe){swipe.tabAway=true;swipeAway();}resumeMedia=[...document.querySelectorAll('video,audio')].filter(m=>m!==nativePipVideo&&!m.paused&&!m.ended);for(const m of resumeMedia)m.pause();closeSearchPanel?.();favoritesController?.close();hideMessageMenu?.(true);}
 window.addEventListener('load',()=>{reportTabInfo();const title=document.querySelector('title');if(title)new MutationObserver(reportTabInfo).observe(title,{childList:true,characterData:true,subtree:true});},{once:true});
-function prepareShell(){if(root||!document.documentElement)return;applyUiScale();style=document.createElement('style');style.id='bili-space-style';style.textContent=pageCss;document.documentElement.append(style);mountShell();applyHeaderPreferences();const dark=PREFS.theme==='dark'||(PREFS.theme==='system'&&mediaTheme.matches);root.dataset.theme=dark?'dark':'light';document.documentElement.dataset.bsTheme=dark?'dark':'light';root.style.setProperty('--accent',PREFS.accent);if(pageKind()==='search')setLoading(true);startPagePending();surfaceRevealed();}
+function prepareShell(){if(root||!document.documentElement)return;applyUiScale();style=document.createElement('style');style.id='bili-space-style';style.textContent=pageCss;document.documentElement.append(style);applyPageFlags();mountShell();applyHeaderPreferences();const dark=PREFS.theme==='dark'||(PREFS.theme==='system'&&mediaTheme.matches);root.dataset.theme=dark?'dark':'light';document.documentElement.dataset.bsTheme=dark?'dark':'light';root.style.setProperty('--accent',PREFS.accent);if(pageKind()==='search')setLoading(true);startPagePending();surfaceRevealed();}
 function boot(){
   prepareShell();native('app-visibility');installMobile();installTV();installFloatingChannels();installHomePrewarm();installVideoLinkFit();installForeignLayerWatch();installCornerReveal();installFullscreenTopBar();installPlayerInteractions();
   if(PAGE_VIEW)installCommentImageMenu(document);

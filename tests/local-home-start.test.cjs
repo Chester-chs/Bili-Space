@@ -264,9 +264,18 @@ test('replay only when the window matches the recording, otherwise the old start
 
 test('hand-over waits for the web layers to show the same thing and never leaves a blank frame',()=>{
   // 两层网页一建好就由 DirectComposition 隐藏（不透明度 0），网页本身照常加载
-  assert.match(main,/comp::createController\(env,h\);h->Release\(\);homeStart::hold\(\);if\(headerFirst\)chromeHost::create\(env\);/);
-  // 不画本地导航时，顶栏层照旧等首页视图建好以后再建（和以前一样）
+  assert.match(main,/comp::createController\(env,h\);h->Release\(\);homeStart::hold\(\);return S_OK;/);
+  // 不画本地导航时，顶栏层照旧等首页视图建好以后再建（和以前一样）；画本地导航时等首页的脚本注册完再建，两个视图一起建首页视图要多等约 0.1 秒
   assert.match(main,/const bool headerFirst=homeStart::showing;/);assert.match(main,/wireView\(controller,webview,env(?:,[a-z]+)?\);if\(!headerFirst\)chromeHost::create\(env\);/);
+  assert.match(main,/\[resumeUrl,env,headerFirst\]\(HRESULT hr,LPCWSTR id\)\{[^\n]*injectionId=id;\r?\n(?:[^\n]*\r?\n){2}\s*if\(headerFirst\)chromeHost::create\(env\);/);
+  assert.doesNotMatch(main,/homeStart::hold\(\);if\(headerFirst\)chromeHost::create/);
+  // 全屏过渡用的 Direct3D 设备设置一读完就在工作线程上建，合成层初始化到时只等剩下的部分，不再卡在环境就绪和首页视图之间
+  assert.match(main,/log\("startup: settings loaded"\);\r?\n\s*comp::prepareRenderingDevice\(\);/);
+  assert.match(composition,/void prepareRenderingDevice\(\)\{\r?\n\s*if\(renderingThread\|\|d3d\|\|ready\|\|failed\|\|!hostingWanted\(\)\|\|!renderingWanted\(\)\)return;\r?\n\s*renderingThread=CreateThread\(nullptr,0,createRenderingDevice,nullptr,0,nullptr\);/);
+  assert.match(composition,/IUnknown\* renderingDevice\(\)\{\r?\n\s*if\(renderingThread\)awaitRenderingDevice\(\);else if\(!d3d&&renderingWanted\(\)\)createRenderingDevice\(nullptr\);/);
+  // 全屏动画实验选项关着（默认）时根本不建这块设备：过渡图片那条路没有设备本来就退回普通切换
+  assert.match(composition,/bool renderingWanted\(\)\{return config\.value\("experimentalFullscreenMotion",false\);\}/);assert.match(main,/bool animate=windowAnimations\(\)&&fullMotion\(\)&&takeScreenShot\(shot,pageMonitor\)&&comp::stagePage\(/);
+  assert.match(composition,/void shutdown\(\)\{awaitRenderingDevice\(\);/);
   assert.match(startup,/if\(!comp::ready\|\|!comp::hideContent\(\)\)\{dismiss\("windowed web view"\);return;\}/);
   assert.match(composition,/bool hideChrome\(\)\{[^\n]*return true;\}/);
   assert.match(composition,/void clipContentTop\(float top\)/);assert.match(composition,/SetClip\(static_cast<IDCompositionClip\*>\(nullptr\)\)/);
@@ -315,6 +324,55 @@ test('clicks on the local navigation are queued once and never reach the hidden 
   assert.match(startup,/void headerLayout\(\)\{if\(showing&&!headerLive&&comp::chromeModal\)revealHeader\("modal"\);\}/);
   assert.match(main,/namespace homeStart\{[^}\n]*void headerLayout\(\);\}/);
   assert.ok(main.indexOf('namespace homeStart{')<main.indexOf('#include "chrome56.hpp"'));
+});
+
+test('page flags that shape the home layout are set when the document starts, not at DOMContentLoaded',()=>{
+  // 首页 feed 的宽度、边距和卡片规则都挂在 data-bs-page=home 等标记上。以前这些标记在 DOMContentLoaded 的 applyPreferences 里才设，
+  // 直出的首屏先按 B 站原版排一遍、再整体重排一遍（实测 feed 从 1745 像素缩到 1649），本地导航也要等这次重排后才交接。
+  let early=null;
+  const a=app({url:'https://www.bilibili.com/',runtime,config:{...config,homeBanner:false,feedMargin:'32',hideAds:true,showChannels:true},before(w){
+    Object.defineProperty(w.document,'readyState',{get:()=>'loading',configurable:true});
+    const dispatch=w.document.dispatchEvent.bind(w.document);
+    w.document.dispatchEvent=e=>{if(e.type==='DOMContentLoaded'&&!early)early={...w.document.documentElement.dataset,margin:w.document.documentElement.style.getPropertyValue('--bs-feed-margin')};return dispatch(e);};
+  }});
+  try{
+    assert.ok(early,'DOMContentLoaded was dispatched');
+    assert.equal(early.bsPage,'home');assert.equal(early.bsHomeBanner,'false');assert.equal(early.bsFeedMargin,'32');assert.equal(early.margin,'32px');
+    assert.equal(early.bsAds,'true');assert.equal(early.bsChannels,'true');assert.equal(early.bsTheme,'dark');
+    // boot 之后的值一样：applyPreferences 走同一个函数
+    const now=a.w.document.documentElement.dataset;assert.equal(now.bsPage,'home');assert.equal(now.bsFeedMargin,'32');assert.equal(now.bsHomeBanner,'false');
+    assert.match(enhance,/function prepareShell\(\)\{[^\n]*document\.documentElement\.append\(style\);applyPageFlags\(\);mountShell\(\);/);
+  }finally{a.close();}
+});
+
+test('channel recording waits for the fonts its own text uses, not for every font the page loads',async()=>{
+  const html=`<!doctype html><html><head></head><body><div id="i_cecream"><div class="bili-header"><div class="bili-header__channel"><div class="channel-items__left">
+    <a class="channel-link" href="//www.bilibili.com/anime/">番剧</a><a class="channel-link" href="//www.bilibili.com/guochuang/">国创</a></div></div></div></body></html>`;
+  // 像 B 站首页那样：几十片 HarmonyOS 字体一直在加载，另外声明了一个永远用不到（unloaded）的字体族；用 check() 的话后者永远是 false
+  const fonts=()=>{const listeners=[],faces=[{family:'HarmonyOS_Regular',status:'loading',unicodeRange:'U+4E00-9FFF'},{family:'HarmonyOS_Regular',status:'loading',unicodeRange:'U+0-FF'},{family:'"Unused Web Font"',status:'unloaded',unicodeRange:'U+0-10FFFF'}];
+    return {status:'loading',faces,listeners,[Symbol.iterator](){return faces[Symbol.iterator]();},check(){throw Error('check() must not be used');},addEventListener(type,fn){if(type==='loadingdone')listeners.push(fn);},ready:new Promise(()=>{})};};
+  const setup=(w,family)=>{const link=t=>el=>el.matches?.('a')&&el.textContent.trim()===t;
+    stage(w,{rects:[[el=>el===w.document.documentElement,[0,0,1024,2000]],[link('番剧'),[280,87,77,32]],[link('国创'),[367,87,77,32]]],
+      styles:[[(el,p)=>el===w.document.body&&!p,{backgroundColor:'rgb(22, 22, 24)'}],[(el,p)=>el.matches?.('.channel-link')&&!p,{backgroundColor:'rgb(41, 41, 46)',color:'rgb(230, 230, 235)',fontFamily:family}]],dpr:1});};
+  // 系统字体：整页的 document.fonts 还在加载（B 站的分片字体）也立刻记录，不再等
+  let a=app({html,runtime,config,before(w){w.document.fonts=fonts();}});
+  try{
+    setup(a.w,'"Unused Web Font", "Microsoft YaHei", sans-serif');a.w.dispatchEvent(new a.w.Event('load'));
+    await until(()=>sent(a).length>0,3000);
+    assert.equal(sent(a)[0].part,'channels');
+  }finally{a.close();}
+  // 这段文字自己用的网页字体还没到：先不记，字体到了（loadingdone）马上记
+  a=app({html,runtime,config,before(w){w.document.fonts=fonts();}});
+  try{
+    setup(a.w,'HarmonyOS_Regular, "Microsoft YaHei", sans-serif');a.w.dispatchEvent(new a.w.Event('load'));
+    await wait(700);assert.equal(sent(a).length,0,'waits for the channel font');
+    for(const face of a.w.document.fonts.faces)if(face.status==='loading')face.status='loaded';a.w.document.fonts.status='loaded';for(const fn of a.w.document.fonts.listeners)fn();
+    await until(()=>sent(a).length>0,3000);assert.equal(sent(a).length,1);
+  }finally{a.close();}
+  // 原生侧没有变：仍只在量出来和记录一致时交接
+  assert.match(enhance,/function homeLayoutFontReady\(look,text\)\{/);assert.match(enhance,/if\(homeLayoutFontWait\)return \{retry:true\};/);
+  assert.doesNotMatch(enhance,/document\.fonts\?\.status==='loading'\|\|homeLayoutBusy/);
+  const ready=enhance.match(/function homeLayoutFontReady\(look,text\)\{[\s\S]*?\n\}/)[0];assert.doesNotMatch(ready,/\.check\(/,'check() says false forever for declared-but-unused families');
 });
 
 test('GDI resources, private font and GDI+ are released when the local navigation ends',()=>{

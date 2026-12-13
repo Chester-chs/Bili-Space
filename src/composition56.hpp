@@ -17,20 +17,40 @@ ICoreWebView2Environment3* pointerEnv{};ICoreWebView2Controller* chromeControlle
 ICoreWebView2Controller *pointerTarget{},*capturedTarget{},*focusTarget{};
 // A Direct3D device lets the compositor hold pictures of its own (for the fullscreen transition), which it then moves and
 // fades on the GPU. Loaded at run time; without it the transition is simply skipped.
-ID3D11Device* d3d{};ID3D11DeviceContext* d3dContext{};
-IUnknown* renderingDevice(){
+ID3D11Device* d3d{};ID3D11DeviceContext* d3dContext{};HANDLE renderingThread{};
+// 建 Direct3D 设备要加载显卡驱动：在这台带独显的笔记本上实测 150–280 ms，而且以前排在「浏览器环境就绪」和请求 WebView2 控制器之间，
+// 界面线程上串行。它只有全屏过渡的图片用得到，所以设置一读完就在工作线程上建（prepareRenderingDevice），窗口、本地导航和 WebView2
+// 环境同时往前走；init() 到时只等剩下的部分。D3D11 设备可以在别的线程上建、在界面线程上用。
+DWORD WINAPI createRenderingDevice(void*){
     using Create=HRESULT(WINAPI*)(IDXGIAdapter*,D3D_DRIVER_TYPE,HMODULE,UINT,const D3D_FEATURE_LEVEL*,UINT,UINT,ID3D11Device**,D3D_FEATURE_LEVEL*,ID3D11DeviceContext**);
-    auto library=LoadLibraryW(L"d3d11.dll");auto create=library?reinterpret_cast<Create>(GetProcAddress(library,"D3D11CreateDevice")):nullptr;if(!create)return nullptr;
+    auto library=LoadLibraryW(L"d3d11.dll");auto create=library?reinterpret_cast<Create>(GetProcAddress(library,"D3D11CreateDevice")):nullptr;if(!create)return 0;
     for(auto type:{D3D_DRIVER_TYPE_HARDWARE,D3D_DRIVER_TYPE_WARP})if(SUCCEEDED(create(nullptr,type,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,&d3d,nullptr,&d3dContext)))break;
+    return 0;
+}
+bool hostingWanted(){
+#ifdef BILI_LEGACY_WIN7
+    return false;
+#else
+    return !config.value("windowedWebView",false);
+#endif
+}
+// 这块 Direct3D 设备只给「全屏动画」实验选项（默认关）的过渡图片用（stagePage / stageVideo / growCrop）；没有它时那条路本来就退回普通切换。
+// 选项关着就不建、不等，合成层紧跟着浏览器环境就绪；启动后才打开选项的，过渡图片下次启动起才有（和设备创建失败时一样，不报错）。
+bool renderingWanted(){return config.value("experimentalFullscreenMotion",false);}
+void prepareRenderingDevice(){
+    if(renderingThread||d3d||ready||failed||!hostingWanted()||!renderingWanted())return;
+    renderingThread=CreateThread(nullptr,0,createRenderingDevice,nullptr,0,nullptr);
+    if(!renderingThread)createRenderingDevice(nullptr);
+}
+void awaitRenderingDevice(){if(!renderingThread)return;WaitForSingleObject(renderingThread,INFINITE);CloseHandle(renderingThread);renderingThread=nullptr;}
+IUnknown* renderingDevice(){
+    if(renderingThread)awaitRenderingDevice();else if(!d3d&&renderingWanted())createRenderingDevice(nullptr);
     if(!d3d)return nullptr;IDXGIDevice* dxgi{};if(FAILED(d3d->QueryInterface(__uuidof(IDXGIDevice),reinterpret_cast<void**>(&dxgi)))){d3dContext->Release();d3d->Release();d3d=nullptr;d3dContext=nullptr;return nullptr;}
     return dxgi;
 }
 bool init(){
     if(ready)return true;if(failed)return false;
-#ifdef BILI_LEGACY_WIN7
-    failed=true;return false;
-#endif
-    if(config.value("windowedWebView",false)){failed=true;return false;}
+    if(!hostingWanted()){failed=true;return false;}
     using Create=HRESULT(WINAPI*)(IUnknown*,REFIID,void**);
     auto library=LoadLibraryW(L"dcomp.dll");auto create=library?reinterpret_cast<Create>(GetProcAddress(library,"DCompositionCreateDevice2")):nullptr;
     IUnknown* rendering=create?renderingDevice():nullptr;const HRESULT made=create?create(rendering,deviceIid,reinterpret_cast<void**>(&device)):E_FAIL;if(rendering)rendering->Release();
@@ -269,5 +289,5 @@ bool forwardPointer(HWND hwnd,UINT msg,WPARAM wp){
 }
 #endif
 bool setCursor(){auto cc=forController(pointerTarget?pointerTarget:controller);if(!cc)return false;HCURSOR h{};cc->get_Cursor(&h);SetCursor(h?h:LoadCursorW(nullptr,IDC_ARROW));return true;}
-void shutdown(){for(auto& [c,v]:views){if(v.visual)v.visual->Release();if(v.composition)v.composition->Release();}views.clear();for(auto p:{&chromeLayer,&contentLayer,&root})if(*p){(*p)->Release();*p=nullptr;}if(target){target->Release();target=nullptr;}if(device){device->Release();device=nullptr;}ready=false;}
+void shutdown(){awaitRenderingDevice();if(d3dContext){d3dContext->Release();d3dContext=nullptr;}if(d3d){d3d->Release();d3d=nullptr;}for(auto& [c,v]:views){if(v.visual)v.visual->Release();if(v.composition)v.composition->Release();}views.clear();for(auto p:{&chromeLayer,&contentLayer,&root})if(*p){(*p)->Release();*p=nullptr;}if(target){target->Release();target=nullptr;}if(device){device->Release();device=nullptr;}ready=false;}
 }
