@@ -49,6 +49,7 @@ void receiveFromHeaderUnchecked(ICoreWebView2WebMessageReceivedEventArgs* args){
     if(type=="chrome-layout"){
         comp::chromeModal=m.value("modal",false);comp::chromeRects.clear();
         if(m.contains("rects")&&m["rects"].is_array())for(auto& r:m["rects"])if(r.is_array()&&r.size()==4&&comp::chromeRects.size()<96)comp::chromeRects.push_back({r[0].get<LONG>(),r[1].get<LONG>(),r[2].get<LONG>(),r[3].get<LONG>()});
+        homeStart::headerLayout(); // 启动时顶栏层还没显示就弹了窗，马上显示它（home_start.hpp）
         return;
     }
     if(type=="swipe-key"){
