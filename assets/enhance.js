@@ -1673,10 +1673,14 @@ function applyPreferences() {root?.style.setProperty('--bs-settings-zoom',String
 }
 function update(patch) {if(patch&&'avatarFollowList' in patch)setTimeout(()=>refreshAccount(true),0);if(patch&&typeof patch.updateChannel==='string'&&patch.updateChannel!==PREFS.updateChannel)setTimeout(()=>native('updates',{action:'check'}),300);
 
+  // Turning super-resolution or frame generation on leaves the original-size view (the enhancer restarts below with the
+  // new settings); turning them off keeps it.
+  const leavingOriginal=!!originalView&&['srMode','fiMode'].some(key=>key in patch&&patch[key]!=='off');
+  if(leavingOriginal)endOriginal(false);
   const before=PREFS.srMode+PREFS.srScale+PREFS.srModel;
   const langBefore=uiLanguage();Object.assign(PREFS,patch);applyPreferences();native('config',{value:patch,revision:++revision,origin:VIEW_ID});
   if('language' in patch&&uiLanguage()!==langBefore){setLanguage(uiLanguage());if(!PREFS.languageChosen)update({languageChosen:true});}
-  if(before!==PREFS.srMode+PREFS.srScale+PREFS.srModel||'fiMode' in patch)startEnhancer();
+  if(leavingOriginal||before!==PREFS.srMode+PREFS.srScale+PREFS.srModel||'fiMode' in patch)startEnhancer();
   if('downloader' in patch)mountVideoHome();
   if('showClock' in patch)scheduleHeaderClock();
   if('videoLinkButton' in patch||'videoLinkCompact' in patch)syncVideoLink();
@@ -4305,8 +4309,247 @@ function syncPlayerAppearance(quality){
     el.style.setProperty('--bs-player-menu-radius',menu?.borderRadius||'4px');el.style.setProperty('--bs-player-menu-font',menu?.fontSize||'12px');el.style.setProperty('--bs-player-menu-color',menu?.color||css.color);
   });
 }
+// Presentation-only controls. Leave Bilibili in charge of the selected stream and the player layout.
+let originalView=null,originalPending=false,playbackInfo=null;
+function syncViewActions(){
+  for(const button of $$('.bs-sr-ctrl [data-bs-view]')){
+    const on=button.dataset.bsView==='original'?!!originalView:!!playbackInfo;
+    setData(button,'on',String(on));button.setAttribute('aria-pressed',String(on));
+  }
+}
+// 原尺寸观影：解码画面按物理像素居中，较大的源等比缩小。左右留白写在自己的 <style> 里，B 站重置 <video> 的内联样式也不会丢。
+function fitOriginal(){
+  const view=originalView;if(!view)return;
+  const v=view.video;
+  if(!v.isConnected){endOriginal();return;}
+  // A new source (same element after emptied) has no size until its metadata arrives; keep the last fit until then.
+  if(!v.videoWidth)return;
+  const dpr=devicePixelRatio||1,pad=Math.max(0,(Math.round(v.getBoundingClientRect().width*dpr)-v.videoWidth)/2);
+  const css='video[data-bs-original=true]{padding:0 '+Math.ceil(pad)/dpr+'px 0 '+Math.floor(pad)/dpr+'px!important}';
+  if(view.style.textContent!==css)view.style.textContent=css;
+}
+// Ends the view. The enhancer then starts again exactly as the settings say (resume=false: the caller restarts it).
+function endOriginal(resume=true){
+  const view=originalView;if(!view)return null;
+  originalView=null;
+  const v=view.video;
+  v.removeEventListener('resize',fitOriginal);v.removeEventListener('loadedmetadata',fitOriginal);
+  window.removeEventListener('resize',fitOriginal);document.removeEventListener('fullscreenchange',view.onFullscreen);
+  view.style.remove();delete v.dataset.bsOriginal;
+  syncViewActions();
+  if(resume)startEnhancer();
+  return view;
+}
+// Leaving by the menu or because the window left fullscreen: fullscreen this view entered itself is left too.
+function leaveOriginal(){
+  const view=endOriginal();
+  if(view?.entered&&document.fullscreenElement)document.exitFullscreen?.()?.catch?.(()=>{});
+}
+async function toggleOriginal(){
+  if(originalView){leaveOriginal();return;}
+  if(originalPending)return;
+  const v=playbackVideo(),box=v?.closest('.bpx-player-container,#bilibili-player');
+  if(!box)return;
+  const refuse=()=>toast('无法进入全屏，请在播放器全屏后重试');
+  const entered=!document.fullscreenElement;
+  if(entered){
+    // 网页全屏只是把播放器铺满窗口，没有屏幕的物理像素可对齐；让用户先切到播放器全屏
+    if(v.closest('.bpx-player-container:is([data-screen=web],[data-screen=webscreen]),.mode-webscreen')){refuse();return;}
+    originalPending=true;
+    try{await box.requestFullscreen();}catch{refuse();return;}finally{originalPending=false;}
+  }
+  if(!v.isConnected||!document.fullscreenElement?.contains(v)){
+    if(entered&&document.fullscreenElement)document.exitFullscreen?.()?.catch?.(()=>{});
+    refuse();return;
+  }
+  const view=originalView={video:v,entered,style:document.createElement('style'),
+    onFullscreen:()=>{if(originalView===view&&!document.fullscreenElement?.contains(v))endOriginal();}};
+  view.style.id='bs-original-view';
+  gpu?.stop();gpu=interpolator=null;
+  v.dataset.bsOriginal='true';(document.head||document.documentElement).append(view.style);
+  // Quality switches and new sources in the same element keep the view; their new size is fitted when it arrives.
+  v.addEventListener('resize',fitOriginal);v.addEventListener('loadedmetadata',fitOriginal);
+  window.addEventListener('resize',fitOriginal);document.addEventListener('fullscreenchange',view.onFullscreen);
+  fitOriginal();syncViewActions();
+}
+// 播放信息：只在面板打开、标签页可见时每秒采样一次。速率按媒体时间算，暂停和拖动时不计；
+// 切清晰度、拖动、换片源、暂停后继续、换了 <video> 之后都重新取基线。
+const PLAYBACK_INFO_EVENTS=['seeking','emptied','pause','play','ratechange'];
+function streamUrls(stream){
+  return [stream?.baseUrl,stream?.base_url].concat(stream?.backupUrl||[],stream?.backup_url||[]).filter(u=>typeof u==='string'&&u).map(u=>u.split('?')[0]);
+}
+function streamFile(url){return url.slice(url.lastIndexOf('/')+1);}
+function streamCodec(stream){
+  const codecs=String(stream?.codecs||'').toLowerCase(),id=Number(stream?.codecid);
+  if(codecs.startsWith('av01')||id===13)return 'AV1';
+  if(/^(hev1|hvc1|dvh1|dvhe)/.test(codecs)||id===12)return 'HEVC';
+  if(/^avc[13]/.test(codecs)||id===7)return 'AVC';
+  return '';
+}
+function streamFrameRate(stream){
+  const raw=String(stream?.frameRate||stream?.frame_rate||''),[top,bottom]=raw.split('/').map(Number);
+  const rate=raw.includes('/')?top/bottom:Number(raw);
+  return rate>0&&rate<1000?rate:0;
+}
+// The manifest embedded in the page describes the video the page was served with. After switching videos in place it
+// belongs to another cid and is ignored.
+function playbackManifest(){
+  try{
+    const raw=window.__playinfo__,body=raw?.data||raw?.result,data=body?.video_info||body;
+    if(!Array.isArray(data?.dash?.video)||!data.dash.video.length)return null;
+    const cid=String(window.player?.getManifest?.()?.cid||window.__INITIAL_STATE__?.cid||'');
+    return !cid||data.dash.video.some(s=>streamUrls(s).some(u=>u.includes(cid)))?data:null;
+  }catch{return null;}
+}
+function playerQuality(){
+  try{
+    const q=window.player?.getQuality?.(),now=Number(q?.nowQ)||0,next=Number(q?.newQ)||0;
+    return {qn:Number(q?.realQ)||now,pending:now>0&&next>0&&next!==now};
+  }catch{return {qn:0,pending:false};}
+}
+function qualityLabel(data,qn){
+  if(!qn)return '';
+  const format=Array.isArray(data?.support_formats)?data.support_formats.find(f=>Number(f?.quality)===qn):null;
+  if(format?.new_description||format?.display_desc)return String(format.new_description||format.display_desc);
+  const index=Array.isArray(data?.accept_quality)?data.accept_quality.map(Number).indexOf(qn):-1;
+  if(index>=0&&data.accept_description?.[index])return String(data.accept_description[index]);
+  const item=document.querySelector('.bpx-player-ctrl-quality-menu-item[data-value="'+qn+'"]');
+  return String((item?.querySelector('.bpx-player-ctrl-quality-text')||item)?.textContent||'').trim();
+}
+// The playing representation: the player's quality id and the decoded size; between codecs of one quality, the one whose
+// segments the player requested last. Whatever stays ambiguous is left out rather than guessed.
+function playingStream(v,info){
+  const data=playbackManifest(),{qn,pending}=playerQuality(),w=v.videoWidth,h=v.videoHeight;
+  let found=data&&w&&h?data.dash.video.filter(s=>Number(s?.width)===w&&Number(s?.height)===h&&(!qn||Number(s?.id)===qn)):[];
+  if(found.length>1){
+    let latest=-1,pick=null;
+    for(const s of found)for(const url of streamUrls(s)){const at=info.fetched.get(streamFile(url));if(at>latest){latest=at;pick=s;}}
+    if(pick)found=[pick];
+  }
+  const one=found.length===1?found[0]:null,codecs=new Set(found.map(streamCodec)),rates=new Set(found.map(streamFrameRate));
+  return {pending,stream:one,videos:data?.dash.video||[],codec:codecs.size===1?[...codecs][0]:'',frameRate:rates.size===1?[...rates][0]:0,
+    label:qualityLabel(data,qn||Number(one?.id)||0)};
+}
+// The CDN host of the latest video segment, and the transfer speed of the last ten seconds of segments. Sizes are only
+// exposed when the CDN allows timing; without them the host is shown alone.
+function segmentSource(info,stream){
+  const own=stream.stream?[stream.stream]:stream.videos;
+  const files=own.length?new Set(own.flatMap(s=>streamUrls(s).map(streamFile))):null;
+  const recent=info.segments.filter(segment=>!files||files.has(segment.file)),latest=recent[recent.length-1];
+  if(!latest)return '—';
+  const now=performance.now();let bytes=0,time=0;
+  for(const segment of recent)if(now-segment.end<10000&&segment.bytes>0&&segment.time>0){bytes+=segment.bytes;time+=segment.time;}
+  return latest.host+(time>0?' · '+formatMbps(bytes*8000/time)+' Mb/s':'');
+}
+// Segment requests show which representation the player downloads. Observed only while the panel is open.
+function watchSegments(info){
+  if(typeof PerformanceObserver!=='function'||!PerformanceObserver.supportedEntryTypes?.includes('resource'))return;
+  try{
+    info.observer=new PerformanceObserver(list=>{
+      for(const entry of list.getEntries()){
+        const url=String(entry.name).split('?')[0];if(!url.endsWith('.m4s'))continue;
+        const file=streamFile(url);info.fetched.delete(file);info.fetched.set(file,entry.startTime);
+        if(info.fetched.size>24)info.fetched.delete(info.fetched.keys().next().value);
+        let host='';try{host=new URL(entry.name).host;}catch{}
+        info.segments.push({file,host,end:entry.responseEnd,bytes:entry.encodedBodySize||0,time:entry.duration});
+        if(info.segments.length>48)info.segments.shift();
+      }
+    });
+    info.observer.observe({type:'resource',buffered:true});
+  }catch{info.observer=null;}
+}
+function playbackInfoArea(video){return video?.closest('.bpx-player-video-area,.bpx-player-container,#bilibili-player')||null;}
+function presentingEnhancer(v){return gpu&&!gpu.stopped&&gpu.shown&&gpu.video===v&&gpu.canvas.isConnected?gpu:null;}
+function formatFps(rate){return (Math.abs(rate-Math.round(rate))<.01?String(Math.round(rate)):rate.toFixed(2).replace(/0$/,''))+' fps';}
+function formatMbps(bits){return (bits/1e6).toFixed(2);}
+function bindPlaybackInfo(info,video){
+  for(const type of PLAYBACK_INFO_EVENTS)info.video?.removeEventListener(type,info.onMedia);
+  info.video=video;info.samples.length=0;info.size='';info.pendingSince=0;info.fetched.clear();info.segments.length=0;
+  for(const type of PLAYBACK_INFO_EVENTS)video.addEventListener(type,info.onMedia);
+}
+function closePlaybackInfo(){
+  const info=playbackInfo;if(!info)return;
+  playbackInfo=null;clearInterval(info.timer);info.timer=0;info.observer?.disconnect();
+  document.removeEventListener('visibilitychange',info.onVisibility);
+  for(const type of PLAYBACK_INFO_EVENTS)info.video?.removeEventListener(type,info.onMedia);
+  info.panel.remove();syncViewActions();
+}
+// A hidden tab does not sample; coming back starts from a fresh baseline.
+function schedulePlaybackInfo(info){
+  clearInterval(info.timer);info.timer=0;
+  if(playbackInfo!==info||document.hidden)return;
+  info.samples.length=0;refreshPlaybackInfo(info);
+  if(playbackInfo===info)info.timer=setInterval(()=>refreshPlaybackInfo(info),1000);
+}
+function showInfo(info,i,text){if(info.texts[i]!==text){info.texts[i]=text;info.values[i].textContent=text;}}
+function refreshPlaybackInfo(info){
+  if(playbackInfo!==info)return;
+  // Follow the player when Bilibili replaces the <video> or rebuilds the player around it.
+  const current=playbackVideo();
+  if(current!==info.video||!info.panel.isConnected){
+    const area=playbackInfoArea(current);
+    if(!area){closePlaybackInfo();return;}
+    if(info.panel.parentElement!==area)area.append(info.panel);
+    if(current!==info.video)bindPlaybackInfo(info,current);
+  }
+  const v=info.video,w=v.videoWidth,h=v.videoHeight,box=v.getBoundingClientRect(),dpr=devicePixelRatio||1,now=performance.now();
+  const quality=v.getVideoPlaybackQuality?.(),stream=playingStream(v,info),enhancer=presentingEnhancer(v);
+  // 切换中: a quality request still in flight (a request that never settles stops counting after 12 s), or a new decoded size.
+  if(!stream.pending)info.pendingSince=0;else if(!info.pendingSince)info.pendingSince=now;
+  const size=w&&h?w+'x'+h:'',switching=(stream.pending&&now-info.pendingSince<12000)||(!!info.size&&!!size&&size!==info.size);
+  if(size)info.size=size;
+  const paused=v.paused||v.ended,last=info.samples[info.samples.length-1];
+  const sample={media:v.currentTime,frames:quality?.totalVideoFrames,bytes:v.webkitVideoDecodedByteCount,wall:now,enhancer,presented:enhancer?.frames};
+  // Counters that went backwards belong to another source; start again from this sample.
+  const backwards=!!last&&(sample.media<last.media||sample.frames<last.frames||sample.bytes<last.bytes);
+  if(switching||paused||v.seeking||backwards)info.samples.length=0;
+  if(!switching&&!paused&&!v.seeking){info.samples.push(sample);if(info.samples.length>6)info.samples.shift();}
+  // Rates over up to five seconds of media time: frames and compressed bytes per second of the stream itself.
+  const first=info.samples[0],newest=info.samples[info.samples.length-1],span=first&&newest!==first?newest.media-first.media:0;
+  const delta=key=>span>.2&&span<30&&Number.isFinite(first[key])&&Number.isFinite(newest[key])?(newest[key]-first[key])/span:0;
+  const fps=delta('frames'),bits=delta('bytes')*8;
+  const own=info.samples.filter(s=>s.enhancer&&s.enhancer===enhancer),from=own[0],to=own[own.length-1];
+  const output=from&&to&&to.wall-from.wall>100?(to.presented-from.presented)*1000/(to.wall-from.wall):0;
+  const scale=w&&h?Math.min(box.width/w,box.height/h)*dpr:0,factor=originalView?.video===v?Math.min(1,scale):scale;
+  const nominal=Number(stream.stream?.bandwidth)||0,declared=stream.frameRate;
+  const rate=text=>switching?'切换中':paused?'已暂停':text;
+  showInfo(info,0,switching?'切换中':[stream.label,stream.codec].filter(Boolean).join(' · ')||'—');
+  showInfo(info,1,size?w+' × '+h:'—');
+  showInfo(info,2,factor?Math.round(w*factor)+' × '+Math.round(h*factor):'—');
+  // The manifest frame rate is the stream's own; a measurement more than 10 % away from it is shown instead.
+  showInfo(info,3,rate(fps>0&&fps<1000?(declared&&Math.abs(fps-declared)<=declared*.1?formatFps(declared):Math.round(fps)+' fps'):declared?formatFps(declared):'—'));
+  showInfo(info,4,enhancer?rate(output>0?Math.round(output)+' fps':'—'):'原生画面');
+  showInfo(info,5,rate(bits>0?formatMbps(bits)+' Mb/s'+(nominal?'（标称 '+formatMbps(nominal)+'）':''):nominal?'≈ '+formatMbps(nominal)+' Mb/s':'—'));
+  showInfo(info,6,segmentSource(info,stream));
+  let ahead=0;
+  for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime&&v.buffered.end(i)>=v.currentTime){ahead=v.buffered.end(i)-v.currentTime;break;}
+  showInfo(info,7,ahead.toFixed(1)+' s');
+  showInfo(info,8,Number.isFinite(quality?.droppedVideoFrames)?String(quality.droppedVideoFrames):'—');
+}
+function togglePlaybackInfo(){
+  if(playbackInfo){closePlaybackInfo();return;}
+  const video=playbackVideo(),area=playbackInfoArea(video);
+  if(!area)return;
+  const panel=document.createElement('section');panel.className='bs-video-info';
+  panel.setAttribute('aria-label','播放信息');
+  panel.innerHTML='<header><strong>播放信息</strong><button type="button" aria-label="关闭">×</button></header>';
+  const values=['片源','解码尺寸','显示区域','源帧率','增强输出','视频码率','CDN 节点','缓冲时长','累计丢帧'].map(text=>{
+    const row=document.createElement('div'),key=document.createElement('span'),value=document.createElement('span');
+    key.textContent=text;row.append(key,value);panel.append(row);return value;
+  });
+  const info=playbackInfo={panel,values,texts:[],video:null,samples:[],size:'',pendingSince:0,fetched:new Map(),segments:[],timer:0,observer:null};
+  info.onMedia=e=>{info.samples.length=0;if(e.type==='emptied'){info.size='';info.fetched.clear();info.segments.length=0;}};
+  info.onVisibility=()=>schedulePlaybackInfo(info);
+  $('button',panel).onclick=closePlaybackInfo;
+  panel.addEventListener('click',e=>e.stopPropagation());
+  panel.addEventListener('dblclick',e=>e.stopPropagation());
+  area.append(panel);bindPlaybackInfo(info,video);watchSegments(info);
+  document.addEventListener('visibilitychange',info.onVisibility);
+  schedulePlaybackInfo(info);syncViewActions();
+}
 function mountPlayerTools(){
   $$('.bs-player-tool').forEach(el=>el.remove());
+  if(originalView&&!originalView.video.isConnected)endOriginal();
   mountFiButton();mountSrButton();syncFiText();
 }
 // 全屏时 B 站把自己的按钮字放大、控制栏变高，「超分」「补帧」要跟着「1080P」那个按钮一起变，不然会矮一截、往下掉。
@@ -4327,14 +4570,20 @@ function mountSrButton(){
     const item=(attr,value,text)=>'<div class="bs-fi-menu-item" '+attr+'="'+value+'"><span>'+text+'</span></div>';
     btn.innerHTML='<div class="bs-fi-ctrl-text">超分</div><div class="bs-fi-menu"><div class="bs-fi-menu-box"><div class="bs-fi-menu-item" data-sr="toggle"><span>超分</span><i class="bs-fi-switch"></i></div>'
       +'<div class="bs-fi-menu-sep"></div><div class="bs-fi-menu-title">模式</div>'+item('data-sr-mode','performance','性能')+item('data-sr-mode','quality','质量')
-      +'<div class="bs-fi-menu-sep"></div><div class="bs-fi-menu-title">模型</div>'+item('data-sr-model','auto','自动识别')+item('data-sr-model','anime','动画（Anime4K）')+item('data-sr-model','general','通用')+'</div></div>';
+      +'<div class="bs-fi-menu-sep"></div><div class="bs-fi-menu-title">模型</div>'+item('data-sr-model','auto','自动识别')+item('data-sr-model','anime','动画（Anime4K）')+item('data-sr-model','general','通用')
+      +'<div class="bs-fi-menu-sep"></div><button type="button" class="bs-fi-menu-item" data-bs-view="original">原尺寸观影</button><button type="button" class="bs-fi-menu-item" data-bs-view="stats">播放信息</button></div></div>';
     const toggle=()=>{const on=PREFS.srMode==='off';if(!on)lastSrMode=PREFS.srMode;update({srMode:on?lastSrMode:'off'});if(!on)toast('超分已关闭');setTimeout(syncSrButton,50);};
-    btn.addEventListener('click',e=>{e.stopPropagation();const mode=e.target.closest('[data-sr-mode]')?.dataset.srMode,model=e.target.closest('[data-sr-model]')?.dataset.srModel;
+    btn.addEventListener('click',e=>{e.stopPropagation();
+      // 鼠标点完不把焦点留在按钮里：否则菜单一直开着，之后按空格还会再按一次刚点的项。键盘按下（detail 为 0）保留焦点，好继续用 Tab。
+      if(e.detail>0&&btn.contains(document.activeElement))document.activeElement.blur();
+      const mode=e.target.closest('[data-sr-mode]')?.dataset.srMode,model=e.target.closest('[data-sr-model]')?.dataset.srModel;
+      const action=e.target.closest('[data-bs-view]')?.dataset.bsView;
+      if(action){if(action==='stats')togglePlaybackInfo();else toggleOriginal();return;}
       if(mode){lastSrMode=mode;update({srMode:mode});setTimeout(syncSrButton,50);return;}
       if(model){update({srModel:model});toast('超分模型：'+e.target.closest('[data-sr-model]').textContent.trim());setTimeout(syncSrButton,50);return;}
       if(e.target.closest('.bs-fi-menu')&&!e.target.closest('[data-sr=toggle]'))return;toggle();});
-    btn.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}});
-    fi.before(btn);}
+    btn.addEventListener('keydown',e=>{if(e.target===btn&&(e.key==='Enter'||e.key===' ')){e.preventDefault();toggle();}});
+    fi.before(btn);syncViewActions();}
   syncSrButton();
 }
 function syncSrButton(){const btn=document.querySelector('.bs-sr-ctrl');if(!btn)return;const on=PREFS.srMode!=='off';if(on)lastSrMode=PREFS.srMode;
@@ -4351,9 +4600,26 @@ function mountFiButton(){
     btn.innerHTML='<div class="bs-fi-ctrl-text">补帧</div><div class="bs-fi-menu"><div class="bs-fi-menu-box"><div class="bs-fi-menu-item" data-fi="toggle"><span>补帧</span><i class="bs-fi-switch"></i></div><div class="bs-fi-menu-sep"></div><div class="bs-fi-menu-title">最高帧率（不超过屏幕刷新率）</div>'+[60,120,144,240].map(n=>'<div class="bs-fi-menu-item" data-fi-fps="'+n+'"><span>'+n+' 帧</span></div>').join('')+'</div></div>';
     if(!document.getElementById('bs-fi-ctrl-style')){const st=document.createElement('style');st.id='bs-fi-ctrl-style';
       st.textContent='.bs-fi-ctrl{position:relative;display:flex;align-items:center;justify-content:center;width:auto!important;padding:0 6px;margin-right:0;cursor:pointer}.bs-fi-menu{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);padding-bottom:14px;display:none;z-index:100;cursor:default}.bs-fi-ctrl:hover .bs-fi-menu{display:block}.bs-fi-menu-box{min-width:132px;padding:6px 0;border-radius:6px;background:rgba(21,21,21,.9);box-shadow:0 2px 12px rgba(0,0,0,.25)}.bs-fi-menu-title{padding:4px 14px 6px;font-size:12px;color:rgba(255,255,255,.5);white-space:nowrap}.bs-fi-menu-item{display:flex;align-items:center;justify-content:space-between;gap:14px;height:32px;padding:0 14px;font-size:13px;color:rgba(255,255,255,.9);white-space:nowrap;cursor:pointer}.bs-fi-menu-item:hover{background:rgba(255,255,255,.1)}.bs-fi-menu-item[data-on=true]{color:var(--bpx-primary-color,#00aeec)}.bs-fi-menu-sep{height:1px;margin:4px 10px;background:rgba(255,255,255,.12)}.bs-fi-switch{width:28px;height:16px;border-radius:8px;background:rgba(255,255,255,.3);position:relative;transition:background .15s}.bs-fi-switch:after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .15s}.bs-fi-menu-item[data-on=true] .bs-fi-switch{background:var(--bpx-primary-color,#00aeec)}.bs-fi-menu-item[data-on=true] .bs-fi-switch:after{transform:translateX(12px)}.bs-fi-ctrl-text{font-size:14px;font-weight:600;line-height:22px;color:rgba(255,255,255,.8);white-space:nowrap;transition:color .15s}.bs-fi-ctrl:hover .bs-fi-ctrl-text{color:#fff}.bs-fi-ctrl[data-on=true] .bs-fi-ctrl-text{color:var(--bpx-primary-color,#00aeec)}';
+      st.textContent+=`
+.bs-sr-ctrl:focus-visible .bs-fi-menu{display:block}
+.bs-sr-ctrl:has(:focus-visible) .bs-fi-menu{display:block}
+.bs-sr-ctrl button[data-bs-view]{width:100%;border:0;border-radius:0;background:transparent;font-family:inherit}
+.bs-sr-ctrl button[data-bs-view]:is(:hover,:focus-visible){background:#ffffff1a}
+.bs-video-info{position:absolute;top:14px;left:14px;z-index:45;box-sizing:border-box;width:max-content;max-width:calc(100% - 28px);max-height:calc(100% - 28px);overflow:auto;padding:10px 14px;border:1px solid #ffffff24;border-radius:8px;background:#14171ded;color:#fff;font:13px/1.7 system-ui,sans-serif;font-variant-numeric:tabular-nums;pointer-events:auto}
+.bs-video-info>header,.bs-video-info>div{display:flex;align-items:center;justify-content:space-between;gap:22px;color:inherit}
+.bs-video-info>header{padding-bottom:5px;border-bottom:1px solid #ffffff26;margin-bottom:5px}
+.bs-video-info>div>span:first-child{flex:none;color:#c9ccd3}
+.bs-video-info>div>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bs-video-info button{background:none;border:0;color:inherit;cursor:pointer;font-size:19px;line-height:1;padding:2px 4px}
+video[data-bs-original=true]{box-sizing:border-box!important;object-fit:contain!important}
+`;
       document.head.append(st);}
     const toggle=()=>{const on=PREFS.fiMode==='off';update({fiMode:on?'rife':'off'});toast(on?'补帧已开启（最高 '+(PREFS.fiFps||60)+' 帧）':'补帧已关闭');setTimeout(syncFiButton,50);};
-    btn.addEventListener('click',e=>{e.stopPropagation();const fps=e.target.closest('[data-fi-fps]')?.dataset.fiFps;if(fps){update({fiFps:Number(fps)});if(PREFS.fiMode==='off')update({fiMode:'rife'});toast('补帧上限 '+fps+' 帧');setTimeout(syncFiButton,50);return;}if(e.target.closest('.bs-fi-menu')&&!e.target.closest('[data-fi=toggle]'))return;toggle();});btn.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}});
+    btn.addEventListener('click',e=>{e.stopPropagation();
+      // 和「超分」一样：鼠标点完不把焦点留在按钮上，否则之后按空格会再开关一次补帧，而不是暂停。键盘按下（detail 为 0）保留焦点。
+      if(e.detail>0&&btn.contains(document.activeElement))document.activeElement.blur();
+      const fps=e.target.closest('[data-fi-fps]')?.dataset.fiFps;if(fps){update({fiFps:Number(fps)});if(PREFS.fiMode==='off')update({fiMode:'rife'});toast('补帧上限 '+fps+' 帧');setTimeout(syncFiButton,50);return;}if(e.target.closest('.bs-fi-menu')&&!e.target.closest('[data-fi=toggle]'))return;toggle();});
+    btn.addEventListener('keydown',e=>{if(e.target===btn&&(e.key==='Enter'||e.key===' ')){e.preventDefault();toggle();}});
     quality.before(btn);}
   syncFiButton();
 }
@@ -4477,37 +4743,66 @@ const ENHANCE_SHADERS={
       let trust=(1.-smoothstep(.03,.09,m.z))*(1.-smoothstep(.05,.16,length(wa-wb)));
       return vec4f(mix(nearest,warped,trust),1.);}`
 };
+// GPU work waits about a second after a video's first frame and then for an idle moment (at most another second): the
+// device request and shader compilation never compete with the start of playback.
+const ENHANCE_SETTLE_MS=1000,ENHANCE_IDLE_MS=1000;
 class VideoEnhancer {
   constructor(video){
     if(!navigator.gpu)throw Error('需要 WebGPU 显卡支持');
     this.video=video;this.frames=0;this.generated=0;this.sourceFrames=0;this.stopped=false;this.shown=false;
     this.sr=PREFS.srMode!=='off';this.fi=PREFS.fiMode!=='off';this.anime=null;this.slots=[];this.current=-1;this.history=0;
+    // Texture sets are numbered. The canvas covers the video only when it draws with a set whose first frame came back
+    // from the device without errors.
+    this.builds=0;this.confirmed=-1;this.presented=-1;this.revealing=false;
     rememberVideo(video);this.parent=video.parentElement;
     this.canvas=document.createElement('canvas');this.canvas.className='bs-gpu-canvas bs-enhance-canvas';this.canvas.style.visibility='hidden';
     if(getComputedStyle(this.parent).position==='static')this.parent.style.position='relative';this.parent.append(this.canvas);
     this.onFrame=this.onFrame.bind(this);this.onDisplay=this.onDisplay.bind(this);
     // 点推荐视频时 B 站在同一个 <video> 里换片源：旧的补帧/超分画布停在黑帧上、原视频又被藏着，看起来就是播放不了，要刷新才好。换源就整个重建。
-    this.onReset=()=>{if(this.stopped)return;setTimeout(()=>{if(!this.stopped&&gpu===this)startEnhancer();},0);};video.addEventListener('emptied',this.onReset);
-    this.start().catch(e=>this.fail(e.message));
+    // 重建期间先露出原视频，新画布画好第一帧再盖上。
+    this.onReset=()=>{if(this.stopped)return;this.conceal();setTimeout(()=>{if(!this.stopped&&gpu===this)startEnhancer();},0);};video.addEventListener('emptied',this.onReset);
+    // Pausing between generated frames would leave an in-between picture on screen; show the real frame instead.
+    this.onPause=()=>{if(this.stopped)return;
+      if(this.interpolating&&this.current>=0){try{this.present(1);}catch(e){this.fail(e?.message||String(e));return;}}this.resync();};
+    video.addEventListener('pause',this.onPause);
+    // Pausing, a stall and a new speed move the player's clock against the display's, by the pause or by the time played
+    // times the change in speed: the mapping starts afresh on each, and again on play, since a frame delivered while paused
+    // (a seek) was timed against a stopped clock.
+    this.resync=this.resync.bind(this);for(const type of ['play','playing','ratechange'])video.addEventListener(type,this.resync);
+    this.begin=()=>{if(this.started||this.stopped)return;this.started=true;this.start().catch(e=>this.fail(e?.message||String(e)));};
+    // The player delivers a real frame first. A video that has only just started keeps its first second to itself; one
+    // that has been playing for a while (settings changed, original size left) starts at the next idle moment.
+    const settle=delay=>{this.settleTimer=setTimeout(()=>{this.settleTimer=0;if(this.stopped)return;
+      if(typeof requestIdleCallback==='function')this.idleHandle=requestIdleCallback(this.begin,{timeout:ENHANCE_IDLE_MS});else this.begin();},delay);};
+    if(video.readyState>=2)settle(video.currentTime<1?ENHANCE_SETTLE_MS:0);
+    else this.frameHandle=video.requestVideoFrameCallback(()=>{this.frameHandle=null;if(!this.stopped)settle(ENHANCE_SETTLE_MS);});
   }
   async start(){
     if(this.sr){this.anime=await Promise.race([videoIsAnime(),new Promise(r=>setTimeout(()=>r(false),1500))]);if(this.anime)await loadAiLibraries();}
     if(this.stopped)return;
     const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!adapter)throw Error('找不到 WebGPU 显卡');
-    this.device=await adapter.requestDevice();if(this.stopped){this.device.destroy();return;}
-    this.device.addEventListener('uncapturederror',e=>{e.preventDefault();if(!this.stopped)this.fail(e.error.message);});
-    this.device.lost.then(info=>{if(!this.stopped)this.fail('显卡已重置：'+info.message);});
+    if(this.stopped)return;
+    const d=this.device=await adapter.requestDevice();if(this.stopped){d.destroy();return;}
+    // A lost device, or an error no scope captured, ends enhancement at once: the native video comes back with one notice.
+    d.addEventListener?.('uncapturederror',e=>{e.preventDefault?.();if(!this.stopped)this.fail(e.error?.message||String(e.error));});
+    d.lost?.then(info=>{if(!this.stopped)this.fail('显卡已重置：'+(info?.message||info?.reason||''));});
+    this.scopes=typeof d.pushErrorScope==='function'&&typeof d.popErrorScope==='function';
     this.context=this.canvas.getContext('webgpu');if(!this.context)throw Error('WebGPU 画布不可用');
-    this.format=navigator.gpu.getPreferredCanvasFormat();this.context.configure({device:this.device,format:this.format,alphaMode:'opaque'});
-    const d=this.device,module=code=>d.createShaderModule({code:ENHANCE_SHADERS.vertex+code});
+    this.format=navigator.gpu.getPreferredCanvasFormat();this.context.configure({device:d,format:this.format,alphaMode:'opaque'});
     this.sampler=d.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'clamp-to-edge',addressModeV:'clamp-to-edge'});
     this.uniform=d.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.presentUniform=d.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-    this.presentPipeline=d.createRenderPipeline({layout:'auto',vertex:{module:module(ENHANCE_SHADERS.present),entryPoint:'vs'},fragment:{module:module(ENHANCE_SHADERS.present),entryPoint:'fs',targets:[{format:this.format}]},primitive:{topology:'triangle-list'}});
-    this.generalPipeline=d.createRenderPipeline({layout:'auto',vertex:{module:module(ENHANCE_SHADERS.general),entryPoint:'vs'},fragment:{module:module(ENHANCE_SHADERS.general),entryPoint:'fs',targets:[{format:'rgba16float'}]},primitive:{topology:'triangle-list'}});
-    const motion=d.createShaderModule({code:ENHANCE_SHADERS.motion});
-    this.coarsePipeline=d.createComputePipeline({layout:'auto',compute:{module:motion,entryPoint:'coarse'}});
-    this.finePipeline=d.createComputePipeline({layout:'auto',compute:{module:motion,entryPoint:'fine'}});
+    // Pipelines compile off the GPU process's main thread where the browser offers it (a synchronous compile there makes the
+    // playing video drop frames), and only the ones this enhancer uses: general upscaling for non-anime super-resolution,
+    // motion search for frame generation. All of them exist before the canvas can cover the video.
+    const render=(code,format)=>{const module=d.createShaderModule({code:ENHANCE_SHADERS.vertex+code}),
+      descriptor={layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'}};
+      return typeof d.createRenderPipelineAsync==='function'?d.createRenderPipelineAsync(descriptor):d.createRenderPipeline(descriptor);};
+    const motion=this.fi?d.createShaderModule({code:ENHANCE_SHADERS.motion}):null,compute=entryPoint=>{const descriptor={layout:'auto',compute:{module:motion,entryPoint}};
+      return typeof d.createComputePipelineAsync==='function'?d.createComputePipelineAsync(descriptor):d.createComputePipeline(descriptor);};
+    [this.presentPipeline,this.generalPipeline,this.coarsePipeline,this.finePipeline]=await Promise.all([render(ENHANCE_SHADERS.present,this.format),
+      this.sr&&!this.anime?render(ENHANCE_SHADERS.general,'rgba16float'):null,this.fi?compute('coarse'):null,this.fi?compute('fine'):null]);
+    if(this.stopped)return;
     this.frameHandle=this.video.requestVideoFrameCallback(this.onFrame);
     if(this.fi)this.raf=requestAnimationFrame(this.onDisplay);
     this.setStatus(this.sr?(this.anime?'超分：动画模型（Anime4K）':'超分：通用模型')+' · 等待视频帧':'补帧已就绪，等待视频帧');
@@ -4520,10 +4815,10 @@ class VideoEnhancer {
       factor=Math.min(Number(PREFS.srScale)||2,Math.max(1,shown),Math.sqrt(4.2e6/(w*h)));if(factor<1.05)factor=1;
       if(w*h>1920*1080)return {w,h,outW:w,outH:h,upscale:false,key:w+'x'+h+'@native'};
       if(this.anime)factor=2;}
-    return {w,h,outW:Math.round(w*factor),outH:Math.round(h*factor),upscale:this.sr,key:w+'x'+h+'@'+factor.toFixed(2)};
+    return {w,h,outW:Math.round(w*factor),outH:Math.round(h*factor),upscale:this.sr&&factor>1,key:w+'x'+h+'@'+factor.toFixed(2)};
   }
   build(plan){
-    this.releaseSlots();const d=this.device,{w,h,outW,outH}=plan;this.plan_=plan;
+    this.releaseSlots();this.builds++;const d=this.device,{w,h,outW,outH}=plan;this.plan_=plan;
     const usage=GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT;
     for(let i=0;i<3;i++){
       const src=d.createTexture({size:[w,h],format:'rgba16float',usage});let up=src,anime=null;
@@ -4534,14 +4829,16 @@ class VideoEnhancer {
     if(plan.upscale&&!this.anime){d.queue.writeBuffer(this.uniform,0,new Float32Array([w,h,PREFS.srMode==='quality'?1.:.7,0]));
       for(const slot of this.slots)slot.general=d.createBindGroup({layout:this.generalPipeline.getBindGroupLayout(0),entries:[{binding:0,resource:slot.src.createView()},{binding:1,resource:this.sampler},{binding:2,resource:{buffer:this.uniform}}]});}
     const fieldUsage=GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING;
-    this.coarse=d.createTexture({size:[Math.ceil(w/32),Math.ceil(h/32)],format:'rgba16float',usage:fieldUsage});
     // Three frames and the motion into each: the display runs 1.5 source frames behind, so an early or late frame still
-    // falls inside a pair that can be interpolated.
+    // falls inside a pair that can be interpolated. The present pass reads a motion field even without frame generation.
     this.fields=[0,1,2].map(()=>d.createTexture({size:[Math.ceil(w/16),Math.ceil(h/16)],format:'rgba16float',usage:fieldUsage}));this.field=this.fields[0];
-    this.motionUniform=this.motionUniform||d.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});d.queue.writeBuffer(this.motionUniform,0,new Float32Array([w,h,0,0]));
-    // Motion is always measured from the slot just written (b) back to the other one (a).
-    this.motionGroups=[0,1,2].map(i=>{const b=this.slots[i].src.createView(),a=this.slots[(i+2)%3].src.createView();const entries=(pipeline,coarseIn,out)=>d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:a},{binding:1,resource:b},{binding:2,resource:this.sampler},...(coarseIn?[{binding:3,resource:coarseIn.createView()}]:[]),{binding:4,resource:out.createView()},{binding:5,resource:{buffer:this.motionUniform}}]});
-      return {coarse:entries(this.coarsePipeline,null,this.coarse),fine:entries(this.finePipeline,this.coarse,this.fields[i])};});
+    if(this.fi){
+      this.coarse=d.createTexture({size:[Math.ceil(w/32),Math.ceil(h/32)],format:'rgba16float',usage:fieldUsage});
+      this.motionUniform=this.motionUniform||d.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});d.queue.writeBuffer(this.motionUniform,0,new Float32Array([w,h,0,0]));
+      // Motion is always measured from the slot just written (b) back to the other one (a).
+      this.motionGroups=[0,1,2].map(i=>{const b=this.slots[i].src.createView(),a=this.slots[(i+2)%3].src.createView();const entries=(pipeline,coarseIn,out)=>d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:a},{binding:1,resource:b},{binding:2,resource:this.sampler},...(coarseIn?[{binding:3,resource:coarseIn.createView()}]:[]),{binding:4,resource:out.createView()},{binding:5,resource:{buffer:this.motionUniform}}]});
+        return {coarse:entries(this.coarsePipeline,null,this.coarse),fine:entries(this.finePipeline,this.coarse,this.fields[i])};});
+    }
     this.presentGroups=[0,1,2].map(i=>d.createBindGroup({layout:this.presentPipeline.getBindGroupLayout(0),entries:[{binding:0,resource:this.slots[(i+2)%3].up.createView()},{binding:1,resource:this.slots[i].up.createView()},{binding:2,resource:this.fields[i].createView()},{binding:3,resource:this.sampler},{binding:4,resource:{buffer:this.presentUniform}}]}));
     this.canvas.width=outW;this.canvas.height=outH;this.current=-1;this.history=0;
   }
@@ -4550,60 +4847,150 @@ class VideoEnhancer {
     this.slots=[];this.coarse?.destroy();this.fields?.forEach(f=>f.destroy());this.coarse=this.field=this.fields=null;
   }
   onFrame(now,meta){
-    if(this.stopped)return;this.frameHandle=this.video.requestVideoFrameCallback(this.onFrame);
-    if(!this.video.isConnected){this.stop();scheduleScan();return;}
+    if(this.stopped)return;
     try{
-      const plan=this.plan();if(!plan)return;const rebuilt=!this.plan_||plan.key!==this.plan_.key;if(rebuilt)this.build(plan);
-      const d=this.device,next=this.current<0?0:(this.current+1)%3,slot=this.slots[next],media=meta?.mediaTime??this.video.currentTime,shown=meta?.expectedDisplayTime??now;
-      // Seeking, a stall or a backwards jump starts a fresh pair instead of generating frames across the gap.
-      const previous=this.current<0?null:this.slots[this.current],gap=previous?media-previous.media:0;
-      if(!previous||gap<=0||gap>.25||this.video.seeking)this.history=0;
-      d.queue.copyExternalImageToTexture({source:this.video},{texture:slot.src},[plan.w,plan.h]);
-      const encoder=d.createCommandEncoder();
-      if(plan.upscale){if(slot.anime)slot.anime.pass(encoder);else{const pass=encoder.beginRenderPass({colorAttachments:[{view:slot.up.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});pass.setPipeline(this.generalPipeline);pass.setBindGroup(0,slot.general);pass.draw(3);pass.end();}}
-      if(this.fi&&this.history>0){const groups=this.motionGroups[next];
-        const c=encoder.beginComputePass();c.setPipeline(this.coarsePipeline);c.setBindGroup(0,groups.coarse);c.dispatchWorkgroups(Math.ceil(this.coarse.width/8),Math.ceil(this.coarse.height/8));
-        c.setPipeline(this.finePipeline);c.setBindGroup(0,groups.fine);c.dispatchWorkgroups(Math.ceil(this.field.width/8),Math.ceil(this.field.height/8));c.end();}
-      d.queue.submit([encoder.finish()]);
-      // Display times are snapped to the screen's refresh; media times are exact. Map one to the other with a slowly
-      // corrected offset so generated frames advance evenly.
-      const offset=media-shown*(this.video.playbackRate||1)/1000;this.clockOffset=this.history===0||this.clockOffset==null?offset:this.clockOffset+(offset-this.clockOffset)*.08;
-      slot.time=shown;slot.media=media;this.current=next;this.history=Math.min(3,this.history+1);this.sourceFrames++;
-      // Without frame generation (or while paused) each source frame is shown as it arrives.
-      if(!this.fi||this.video.paused||rebuilt)this.present(1);
-    }catch(e){this.fail(e.message);}
+      this.frameHandle=this.video.requestVideoFrameCallback(this.onFrame);
+      if(!this.video.isConnected){this.stop();scheduleScan();return;}
+      const plan=this.plan();
+      // Nothing to enhance (no picture, or neither upscaling nor frame generation needed): the native video shows.
+      if(!plan||(!this.fi&&!plan.upscale)){this.conceal();return;}
+      const d=this.device,rebuilt=!this.plan_||plan.key!==this.plan_.key;
+      // New textures, and the first frame drawn with them, can fail on the GPU after the calls have returned. Their errors
+      // are captured for this frame and the canvas covers the video only after a clean result; a new source size (quality
+      // switch) shows the native video again until then.
+      const check=this.scopes&&!this.revealing&&(rebuilt||this.confirmed!==this.builds);
+      if(check){d.pushErrorScope('out-of-memory');d.pushErrorScope('validation');}
+      try{
+        if(rebuilt){if(this.plan_&&(this.plan_.w!==plan.w||this.plan_.h!==plan.h))this.conceal();this.build(plan);}
+        const next=this.current<0?0:(this.current+1)%3,slot=this.slots[next],media=meta?.mediaTime??this.video.currentTime,shown=meta?.expectedDisplayTime??now;
+        // Seeking, a stall or a backwards jump starts a fresh pair instead of generating frames across the gap.
+        const previous=this.current<0?null:this.slots[this.current],gap=previous?media-previous.media:0;
+        if(!previous||gap<=0||gap>.25||this.video.seeking){this.history=0;this.anchor=null;}
+        else if(gap<.12){(this.sourceGaps||(this.sourceGaps=[])).push(gap);if(this.sourceGaps.length>30)this.sourceGaps.shift();}
+        d.queue.copyExternalImageToTexture({source:this.video},{texture:slot.src},[plan.w,plan.h]);
+        const encoder=d.createCommandEncoder();
+        if(plan.upscale){if(slot.anime)slot.anime.pass(encoder);else{const pass=encoder.beginRenderPass({colorAttachments:[{view:slot.up.createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});pass.setPipeline(this.generalPipeline);pass.setBindGroup(0,slot.general);pass.draw(3);pass.end();}}
+        // Frames are generated only when the screen really shows more outputs than the source has frames: a 120 cap on a
+        // 60 Hz display shows 60 fps content as it is.
+        const interpolate=this.fi&&this.history>0&&gap>0&&gap<.12&&gap*1000/this.outputInterval()>(this.video.playbackRate||1)*1.1;
+        if(interpolate){const groups=this.motionGroups[next];
+          const c=encoder.beginComputePass();c.setPipeline(this.coarsePipeline);c.setBindGroup(0,groups.coarse);c.dispatchWorkgroups(Math.ceil(this.coarse.width/8),Math.ceil(this.coarse.height/8));
+          c.setPipeline(this.finePipeline);c.setBindGroup(0,groups.fine);c.dispatchWorkgroups(Math.ceil(this.field.width/8),Math.ceil(this.field.height/8));c.end();}
+        d.queue.submit([encoder.finish()]);
+        // Display times are snapped to the screen's refresh; media times are exact. Map one to the other with a slowly
+        // corrected offset so generated frames advance evenly.
+        const offset=media-shown*(this.video.playbackRate||1)/1000;this.clockOffset=this.history===0||this.clockOffset==null?offset:this.clockOffset+(offset-this.clockOffset)*.08;
+        slot.time=shown;slot.media=media;this.current=next;this.history=Math.min(3,this.history+1);this.sourceFrames++;
+        // Without frame generation (or while paused) each source frame is shown as it arrives.
+        this.interpolating=interpolate;
+        if(!interpolate||this.video.paused||rebuilt)this.present(1);
+      }finally{if(check)this.confirm();}
+    }catch(e){this.fail(e?.message||String(e));}
   }
   onDisplay(now){
     if(this.stopped)return;this.raf=requestAnimationFrame(this.onDisplay);
-    if(this.current<0||this.video.paused||document.hidden)return;
-    // Cap at the chosen rate: on a fast display some refreshes are skipped evenly.
-    const cap=1000/(Number(PREFS.fiFps)||60);if(now-(this.lastPresent||0)<cap*.8)return;this.lastPresent=now;
-    if(this.history<2){this.present(1,this.current);return;}
-    const newest=this.current,b=this.slots[newest],a=this.slots[(newest+2)%3],dur=b.media-a.media;
-    if(!(dur>.002&&dur<.12)){this.present(1,newest);return;}
-    const target=now*(this.video.playbackRate||1)/1000+(this.clockOffset||0)-1.5*dur;
-    let pair=newest;if(target<a.media&&this.history>=3)pair=(newest+2)%3;
-    const nb=this.slots[pair],na=this.slots[(pair+2)%3];
-    this.present(Math.max(0,Math.min(1,(target-na.media)/Math.max(.001,nb.media-na.media))),pair);
+    // The display's refresh interval comes from the spacing of recent callbacks (two seconds at 60 Hz), measured whether or
+    // not frames are generated.
+    const since=now-this.lastDisplay;this.lastDisplay=now;
+    if(since>1&&since<100){(this.refreshes||(this.refreshes=[])).push(since);if(this.refreshes.length>120)this.refreshes.shift();}
+    if(!this.interpolating||this.current<0||this.video.paused||document.hidden)return;
+    try{
+      // Cap at the chosen rate: on a fast display whole refreshes are skipped evenly, exactly as many as outputInterval plans
+      // for (half a refresh of slack). Until the display has been measured, an output waits most of the cap's interval.
+      const refresh=VideoEnhancer.steady(this.refreshes),interval=this.outputInterval(refresh);
+      if(now-(this.lastPresent||0)<(refresh?interval-refresh/2:interval*.8))return;this.lastPresent=now;
+      if(this.history<2){this.present(1,this.current);return;}
+      const newest=this.current,b=this.slots[newest],a=this.slots[(newest+2)%3],dur=b.media-a.media;
+      if(!(dur>.002&&dur<.12)){this.present(1,newest);return;}
+      const rate=this.video.playbackRate||1,target=now*rate/1000+(this.clockOffset||0)-1.5*dur;
+      let pair=newest;if(target<a.media&&this.history>=3)pair=(newest+2)%3;
+      const nb=this.slots[pair],na=this.slots[(pair+2)%3],span=Math.max(.001,nb.media-na.media);
+      this.present(this.phaseAt((target-na.media)/span,span,interval*rate/1000),pair);
+    }catch(e){this.fail(e?.message||String(e));}
+  }
+  // Time between drawn outputs: the measured refresh times the whole number of refreshes the cap allows, which onDisplay
+  // waits for. At least one, and a cap may be passed by up to a quarter: 120 on a 144 Hz display, or 60 on a 75 Hz one,
+  // draws every refresh. The cap itself until the display has been measured.
+  outputInterval(refresh=VideoEnhancer.steady(this.refreshes)){
+    const cap=1000/(Number(PREFS.fiFps)||60);
+    return refresh?refresh*Math.max(1,Math.ceil(cap*.8/refresh-.01)):cap;
+  }
+  // The phase to draw between two real frames, given the unclamped time phase `raw`, the pair's media span and the media
+  // time one output covers (`step`). Every output advances by the same step, so motion stays even whatever the ratio of
+  // output to source rate. When that ratio is a small whole-number fraction (60→120 and 30→120 are 2 and 4 outputs per
+  // frame, 24→60 is 5 outputs per 2 frames), outputs are held on that lattice: one constant time shift of under half an
+  // output puts every few outputs exactly on a real frame, which is then drawn unmodified, and the in-between outputs stay
+  // evenly spaced. Other ratios (25 or 30 fps at 144, 25 at 120) keep the exact time phase; an output within a tenth of a
+  // step of a real frame shows that frame.
+  // Whole-number cadences are within 0.1% of the fraction (29.97 or 59.94 against 120) and the measured intervals within
+  // about 0.2% of the truth, so 0.7% holds them. The common ratios that are not whole-number cadences are at least 1% off
+  // (25 fps at 240 Hz, 24 or 25 at 165, 24 at 170): on a lattice they would slip an output several times a second.
+  phaseAt(raw,span,step){
+    const frame=VideoEnhancer.steady(this.sourceGaps)||span,ratio=frame/step;
+    let per=0;for(const q of [1,2]){const p=Math.round(ratio*q);if(p>=2&&Math.abs(ratio*q/p-1)<=.007){per=p;break;}}
+    if(per!==this.lattice){this.lattice=per;this.anchor=null;}
+    if(!per){const phase=Math.max(0,Math.min(1,raw)),real=Math.round(phase);return Math.abs(phase-real)<.1*step/span?real:phase;}
+    // Lattice units in this pair (twice as many when the player dropped the frame between the two).
+    const units=per*Math.max(1,Math.round(span/frame)),at=raw*units;
+    let whole=Math.round(at+(this.anchor??0));
+    // The shift stays put while the clocks agree; it moves only when they have drifted a quarter unit off the lattice
+    // (29.97 fps at 120 slips one output every few seconds, like a display showing it natively).
+    if(this.anchor==null||Math.abs(at+this.anchor-whole)>.25){this.anchor=Math.round(at)-at;whole=Math.round(at);}
+    return Math.max(0,Math.min(1,whole/units));
+  }
+  // The next source frame starts a fresh pair and takes the clock offset as it is, as after a seek. Easing the old offset in
+  // took seconds without generated frames: about three after a ten-second pause, and after a speed change the offset is off
+  // by the whole time played times the change.
+  resync(){this.history=0;this.anchor=null;this.clockOffset=null;}
+  static median(list){if(!list?.length)return 0;const sorted=[...list].sort((x,y)=>x-y);return sorted[sorted.length>>1];}
+  // The steady spacing in a list of intervals: the mean of all of them that lie within a fifth of the recent median, so a
+  // missed refresh or a dropped frame does not count. Page timestamps are coarsened to 0.1 ms and jitter by a fraction of a
+  // millisecond, and media times may be whole milliseconds (24 fps as 42, 41, 42 ms): a median of such spacings is off by
+  // 0.4–1.6% at 120–240 Hz, which hid whole-number cadences. A mean of consecutive spacings is the time they span over
+  // their count, so those errors shrink with the length of the list.
+  static steady(list){
+    const mid=VideoEnhancer.median(list?.slice(-15));if(!mid)return 0;
+    let sum=0,count=0;for(const x of list)if(Math.abs(x-mid)<=mid*.2){sum+=x;count++;}
+    return sum/count;
   }
   present(phase,pair=this.current){
     const d=this.device,plan=this.plan_;if(!plan||this.current<0)return;
     d.queue.writeBuffer(this.presentUniform,0,new Float32Array([plan.w,plan.h,phase,this.fi&&this.history>1?1:0]));
     const encoder=d.createCommandEncoder(),pass=encoder.beginRenderPass({colorAttachments:[{view:this.context.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:{r:0,g:0,b:0,a:1}}]});
     pass.setPipeline(this.presentPipeline);pass.setBindGroup(0,this.presentGroups[pair]);pass.draw(3);pass.end();d.queue.submit([encoder.finish()]);
-    this.frames++;if(phase>.001&&phase<.999)this.generated++;
+    this.frames++;this.presented=this.builds;if(phase>.001&&phase<.999)this.generated++;
     if(typeof RUNTIME!=='undefined'&&RUNTIME.testing){{const b=this.slots[pair],o=this.slots[(pair+2)%3];(this.trace||(this.trace=[])).push([performance.now(),o.media+phase*(b.media-o.media),b.media-o.media,phase]);}if(this.trace.length>240)this.trace.shift();}
-    if(!this.shown){this.shown=true;this.canvas.style.visibility='visible';}
+    // The canvas covers the video in the same task as a draw with a confirmed texture set, so it never shows an empty
+    // canvas; until then the native video stays on screen.
+    if(!this.shown){if(!this.scopes||this.confirmed===this.builds)this.reveal();}
     // The player resets the element's inline style now and then; keep the raw video from compositing under the canvas.
-    if(this.video.style.opacity!=='0')this.video.style.opacity='0';
+    else if(this.video.style.opacity!=='0')this.video.style.opacity='0';
     if(this.frames%30===1){const parts=[];if(plan.upscale)parts.push((this.anime?'动画模型 Anime4K':'通用模型')+` ${plan.w}×${plan.h} → ${plan.outW}×${plan.outH}`);else if(this.sr)parts.push('超分待机（画面不比源大）');if(this.fi)parts.push(`补帧 ${this.generated} 帧 · 上限 ${PREFS.fiFps}fps`);this.setStatus(parts.join(' · '));}
   }
+  // Pops the two scopes pushed for one source frame: an error ends enhancement; a clean result lets the next draw cover the
+  // video (at once when no other draw is coming: paused, or one draw per source frame).
+  confirm(){
+    const d=this.device,build=this.builds;this.revealing=true;
+    Promise.all([d.popErrorScope(),d.popErrorScope()]).then(([validation,memory])=>{
+      this.revealing=false;if(this.stopped)return;
+      const error=validation||memory;if(error){this.fail(error.message||String(error));return;}
+      this.confirmed=build;
+      if(!this.shown&&this.presented===build&&(this.video.paused||!this.interpolating)){try{this.present(1);}catch(e){this.fail(e?.message||String(e));}}
+    },error=>{this.revealing=false;if(!this.stopped)this.fail(error?.message||String(error));});
+  }
+  reveal(){if(this.stopped||this.shown)return;this.shown=true;this.canvas.style.visibility='visible';this.video.style.opacity='0';}
+  // The canvas steps aside and the native video shows: nothing needs enhancing, or a new source size is being built.
+  conceal(){if(!this.shown)return;this.shown=false;this.canvas.style.visibility='hidden';this.video.style.opacity=originalVideoOpacity.get(this.video)||'';}
   setStatus(text){status=text;updateStatus();this.status=text;const el=shadow&&$('#fi-status',shadow);if(el)el.textContent=text;}
   fail(message){if(this.stopped)return;this.stop();this.setStatus('画面增强已关闭：'+message+'；已恢复原生播放');toast('画面增强不可用，已恢复原生播放：'+message);diagnostic(status);}
   stop(){
-    if(this.stopped)return;this.stopped=true;cancelAnimationFrame(this.raf);if(this.frameHandle!=null)this.video.cancelVideoFrameCallback?.(this.frameHandle);
-    try{this.releaseSlots();this.context?.unconfigure();this.device?.destroy();}catch{}
-    this.video.removeEventListener('emptied',this.onReset);this.canvas.remove();restoreVideo(this.video,this);
+    if(this.stopped)return;this.stopped=true;this.shown=false;
+    // The picture goes back to the native video first; the GPU clean-up below may throw on a lost device.
+    this.canvas.remove();restoreVideo(this.video,this);
+    this.video.removeEventListener('emptied',this.onReset);this.video.removeEventListener('pause',this.onPause);
+    for(const type of ['play','playing','ratechange'])this.video.removeEventListener(type,this.resync);
+    clearTimeout(this.settleTimer);if(this.idleHandle&&typeof cancelIdleCallback==='function')cancelIdleCallback(this.idleHandle);
+    try{cancelAnimationFrame(this.raf);if(this.frameHandle!=null)this.video.cancelVideoFrameCallback?.(this.frameHandle);this.releaseSlots();this.context?.unconfigure();this.device?.destroy();}catch{}
   }
 }
 function updateStatus(){
@@ -4613,6 +5000,7 @@ function updateStatus(){
 // One enhancer serves both settings; `gpu` and `interpolator` stay as names for the rest of the page script.
 function startEnhancer(){
   gpu?.stop();gpu=interpolator=null;if(CHROME_VIEW)return;
+  if(originalView)return;
   if(PREFS.srMode==='off'&&PREFS.fiMode==='off'){status='未开启';updateStatus();return;}
   const video=enhanceTarget();if(!video){status='等待视频';updateStatus();return;}
   if(!navigator.gpu){status='需要 WebGPU 显卡支持，已保留原生播放';updateStatus();return;}
@@ -5236,7 +5624,7 @@ function boot(){
   window.addEventListener('pagehide',()=>{if(swipe)native('swipe-state',{on:false});});
   window.addEventListener('hashchange',syncRoute);
   // Danmaku and live-chat lines arrive many times a second and never need a page scan (ads, links, player tools).
-  const SCAN_QUIET='#bili-space-root,.bs-player-tool,.bs-cc-picker,.bs-gpu-canvas,.bs-pw-badge,.home-card-blacklist-overlay[data-bili-space-inline=true],.bili-danmaku-x-dm,.b-danmaku,#chat-items';
+  const SCAN_QUIET='#bili-space-root,.bs-player-tool,.bs-cc-picker,.bs-video-info,.bs-gpu-canvas,.bs-pw-badge,.home-card-blacklist-overlay[data-bili-space-inline=true],.bili-danmaku-x-dm,.b-danmaku,#chat-items';
   const observer=new MutationObserver(records=>{
     releaseDetachedLoops(records);
     if(accessibleCc&&(!accessibleCc.player.isConnected||(accessibleCc.panel&&!accessibleCc.panel.isConnected)))syncAccessibleCc();
@@ -5334,7 +5722,7 @@ function boot(){
       }
     },
     rememberComment,textSaved,setWebFullscreen,setSwipeActive,swipeChromeKey,setCornerReveal,setImmersive,offerCrashReport,prewarmShown,prewarmState,revealSwipeHeader,testUpNotify,openSwipe,closeSwipe,openFeedback,feedbackResult,clearSearchBusy,setPageZoom,openWhatsNew,showShare,shareCopied,acceptNews,rollFeed,setPageScrolled,scrollPageTop,
-    setFullscreen(on){if(!on)holdPlayer(false);fullActive=on;document.documentElement.dataset.bsFull=String(on);root.style.display=on?'none':'';},
+    setFullscreen(on){if(!on){holdPlayer(false);if(originalView)leaveOriginal();}fullActive=on;document.documentElement.dataset.bsFull=String(on);root.style.display=on?'none':'';},
     emitPipDanmaku(items,time){for(const item of items)pipDanmaku.emit(item,time);},
     get state(){return {headerBrand:{shown:brandShown,moving:brandMotion.length>0},pipDanmaku:{active:!!pipDanmaku.timer,status:pipDanmaku.status,font:pipDanmaku.font||0,comments:pipDanmaku.active.length},prefs:{...PREFS},status,headerSurfaceReady,videoLoadingEvents:[...videoLoadingEvents],audioBoost:PREFS.volumeBoost,soundBalance:{enabled:!!PREFS.soundBalance,status:playbackVideo()?.dataset.bsBalance||'waiting',gainDb:audioGraphs.get(playbackVideo())?.balanceDb||0},audioState:playbackVideo()?.dataset.bsAudio||'native',frames:gpu?.frames||0,stopped:gpu?.stopped??true,pip:pipActive,full:fullActive,route:pageKind(),loading:$('.search',shadow).getAttribute('aria-busy')==='true',ads:$$('[data-bs-ad=true]').length,proxy:proxyInfo,interpolation:interpolator?{frames:interpolator.frames,generated:interpolator.generated,stopped:interpolator.stopped,status:interpolator.status}:null};}
   };
@@ -5344,7 +5732,7 @@ function boot(){
   window.BiliCommunity44?.install({native,getVideo:playbackVideo,getRoute:route44,getAccountId:()=>String(accountProfile?.mid||''),parseDanmaku:parsePipDanmaku,wbiQuery:downloadWbiQuery,disableDanmaku:true});
   window.addEventListener('pagehide',()=>{window.BiliDesktop44?.stop();window.BiliCommunity44?.stop();});
   window.addEventListener('pageshow',e=>{if(e.persisted){brandMotion.forEach(a=>{a.onfinish=null;a.cancel();});brandMotion=[];brandShown=undefined;brandStateRequested=false;syncHeaderBrand();categoryMotion.forEach(a=>{a.onfinish=null;a.cancel();});categoryMotion=[];categoryShown=undefined;syncCategoryVisibility();navigationMotion.forEach(a=>{a.onfinish=null;a.cancel();});navigationMotion=[];navigationState=undefined;navigationMask=undefined;navigationRequested=false;syncNavigationControls();}native('navigation-state',{action:'read'});window.BiliDesktop44?.start();window.BiliCommunity44?.start();});
-  if(typeof RUNTIME!=='undefined'&&RUNTIME.testing)window.BiliSpace.enhancer=()=>gpu&&{trace:gpu.trace,frames:gpu.frames,generated:gpu.generated,sourceFrames:gpu.sourceFrames,anime:gpu.anime,plan:gpu.plan_,shown:gpu.shown,stopped:gpu.stopped,status:gpu.status};
+  if(typeof RUNTIME!=='undefined'&&RUNTIME.testing)window.BiliSpace.enhancer=()=>gpu&&{trace:gpu.trace,frames:gpu.frames,generated:gpu.generated,sourceFrames:gpu.sourceFrames,anime:gpu.anime,plan:gpu.plan_,shown:gpu.shown,stopped:gpu.stopped,status:gpu.status,sr:gpu.sr,fi:gpu.fi,video:gpu.video,interpolating:!!gpu.interpolating,history:gpu.history,clockOffset:gpu.clockOffset};
   // Right Shift on its own (pressed and released with nothing else, outside text fields) opens the floating panels.
   {let lone=false;document.addEventListener('keydown',e=>{lone=e.code==='ShiftRight'&&!e.repeat;},true);
    document.addEventListener('keyup',e=>{if(e.code!=='ShiftRight'||!lone||!PREFS.clickGui)return;lone=false;const t=e.composedPath()[0];if(t?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
