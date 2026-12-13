@@ -38,6 +38,8 @@
   - 调用原生功能：`native(type, payload)`。原生调用页面：`executeEverywhere`、`pluginsBroadcast`、`execute`。
   - 设置 `PREFS` 的默认值在 `DEFAULTS`（JS）和 main.cpp 的默认配置里两边都要加，并在原生端做范围校验，例如 `settingsZoom` 80–160、`downloadConnections` 1–512。
 - **页面缩放**：用户用 Ctrl+滚轮等方式手动设置的缩放（`manualZoom`）要在调整窗口大小、最大化、全屏、保存设置之后都保留，只有改缩放设置本身才会覆盖它。
+  - Ctrl+滚轮每格换一档，带过渡动画（`zoomStep`），全屏和小窗里不缩放。网页上的 Ctrl+滚轮由外壳在转发鼠标时直接处理：`comp::forwardMouse` 看滚轮消息自带的 `MK_CONTROL`，最多 90ms 一档，不再交给网页。所以网页不用挂阻塞式的滚轮监听，WebView2 自己的缩放也不会被触发。顶栏层照旧用自己的监听发 `zoom-step`，它已经关掉了 WebView2 的缩放。原生端只在顶栏的消息处理（`chromeHost::receiveFromHeaderUnchecked`）里接 `zoom-step`，网页共用的 `receive` 不接，否则 B 站页面上的脚本自己发这条消息就能把窗口缩放到 25%–500%。
+  - 不要改成「网页看到 Ctrl 按下才挂滚轮监听」：焦点在顶栏或别的窗口时，或者按下 Ctrl 时页面还没加载，网页都收不到这个按键。这时滚轮会落到 WebView2 自己的缩放上：没有动画，全屏和小窗里也照样缩放，还会被记进 `manualZoom`。也不要给网页关掉 `IsZoomControlEnabled`，那样 Ctrl+加号、减号的缩放也没了。
 - **全屏**：
   - 默认是原生的普通切换。
   - 从最大化窗口进入视频全屏时，先去掉 `WS_MAXIMIZE`，否则任务栏会露出来；退出后再恢复最大化。
@@ -67,6 +69,7 @@
   - 运行时由 `nativeGuard` 拦截危险操作，例如读账号数据、浏览器密码库。
 - **顶栏层是特权视图**：任何来自网络的文字（订阅节点名、提示信息等）插入它之前都必须 `escapeHtml`。
 - **原生消息处理**：异常不能逃出 WebView2 回调，否则整个程序会退出，所以畸形消息要先拒绝。
+- **只有顶栏会发的消息只在顶栏收**：B 站网页上的任何脚本都能调用 `chrome.webview.postMessage`，所以这类消息放在 `chromeHost::receiveFromHeaderUnchecked` 里处理，不要放进所有网页共用的 `receive`（例如 `zoom-step`）。
 
 ## 4.5 反馈
 
@@ -213,6 +216,8 @@
 ## 5.17 Mac 与长按倍速
 
 - Mac 版没有「缩成置顶小窗」的原生画中画，点画中画改用系统画中画（`webkitSetPresentationMode` / `requestPictureInPicture`）。
+- Windows 默认使用原生滚动。需要原来的滚轮缓动时可以在个性化打开「滚轮惯性」，关闭时立即取消未完成的动画并移除监听。触控板精细手势、减少动态效果和 Ctrl + 滚轮缩放保持原样。Ctrl+滚轮缩放由外壳处理，网页默认不挂阻塞式的滚轮监听（见第 3 节「页面缩放」）。
+
 - Mac 上不接管滚轮（系统自己的惯性就很好）。首页不能滚的反馈在 Windows 上的 WebKit 里复现不出来（鼠标、触控板式小步滚动、开着弹窗都能滚），接管滚轮是唯一和页面滚动有关的客户端代码，先去掉；还不好要让 Mac 用户录屏。
 - 长按快进倍速（`holdSpeed`，存百分比整数，默认 200 即 2 倍，125–400）：B 站按住 → 键会切到 3 倍，按住期间它切到 3 倍时改成设置的倍速，松开由播放器自己恢复。
 

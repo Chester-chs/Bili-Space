@@ -69,6 +69,10 @@ void receiveFromHeaderUnchecked(ICoreWebView2WebMessageReceivedEventArgs* args){
         return;
     }
     if(type=="navigate"){navigate(wide(m.value("url",std::string{})));return;}
+    // Ctrl+wheel over the header zooms the page (and with it the header) in the browser's own steps. Only the header
+    // sends this: Ctrl+wheel over a page is zoomed by the host before the page sees it (comp::forwardMouse), so the
+    // page path (receive) does not take it and a script on a bilibili page cannot zoom the window by posting it.
+    if(type=="zoom-step"){zoomStep(m.value("dir",0));return;}
     // The header also needs the saved visibility of the back/forward buttons and the channel arrow, or it keeps them hidden.
     if(type=="navigation-state"&&action=="read"){view->ExecuteScript(wide("window.__bsAcceptNavigationState?.("+json{{"back",false},{"forward",false},{"visible",navigationVisible},{"categoryVisible",categoryVisible},{"route",""}}.dump()+")").c_str(),nullptr);push();return;}
     if(type=="window"&&activeTab&&activeTab->view&&(action=="back"||action=="forward"||action=="reload")){

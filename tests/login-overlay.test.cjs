@@ -4,7 +4,7 @@ const {readFileSync}=require('node:fs');
 const {JSDOM}=require('jsdom');
 
 const enhance=readFileSync('assets/enhance.js','utf8');
-const captcha=enhance.slice(enhance.indexOf('const CAPTCHA_SELECTOR='),enhance.indexOf('// Ctrl+wheel (over the header or the page)'));
+const captcha=enhance.slice(enhance.indexOf('const CAPTCHA_SELECTOR='),enhance.indexOf('function installZoomWheel(){'));
 const flush=async()=>{await Promise.resolve();await Promise.resolve();};
 
 function loginFixture(){
